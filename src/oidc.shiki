@@ -1,0 +1,175 @@
+import std.bytes
+import std.hash
+import std.http
+import std.jwt
+import std.serde
+import std.url
+import std.web
+import provider.{Identity, Provider, timestamp, random_id, cookie}
+
+/// Authorization code flow for an HTTPS public client with S256 PKCE.
+/// Configure trusted issuer metadata and signing keys at application startup.
+pub struct OidcConfig {
+  pub issuer: String,
+  pub authorization_endpoint: String,
+  pub token_endpoint: String,
+  pub client_id: String,
+  pub redirect_uri: String,
+  pub jwks: jwt.Jwks,
+}
+
+/// The transport returns the token endpoint's JSON. Verification stays in Oidc.
+pub trait Exchange {
+  async fn exchange(self: Self, endpoint: String, form: String) -> Result[String, String] effects { Async, Clock, Network }
+}
+
+struct HttpsExchange {}
+
+impl Exchange for HttpsExchange {
+  async fn exchange(self: Self, endpoint: String, form: String) -> Result[String, String] effects { Async, Clock, Network } {
+    let client = web.client(web.client_options())?
+    let req = http.post("/").with_header("content-type", "application/x-www-form-urlencoded").with_body(bytes.utf8(form)?)
+    let response = (await web.fetch(client, endpoint, req)?).response
+    if response.status != 200 {
+      return Err("exchange failed")
+    }
+    bytes.from_utf8(response.body)
+  }
+}
+
+struct Attempt {
+  browser: String,
+  nonce: String,
+  verifier: String,
+  expires_at: Int,
+}
+
+pub struct Oidc {
+  config: OidcConfig,
+  attempts: Mutex[Map[String, Attempt]],
+  transport: dyn Exchange + Send + Sync,
+}
+
+pub async fn oidc(config: OidcConfig) -> Result[Oidc, String] effects { Async } {
+  await oidc_with(config, HttpsExchange {})
+}
+
+pub async fn oidc_with(config: OidcConfig, transport: dyn Exchange + Send + Sync) -> Result[Oidc, String] effects { Async } {
+  for raw in [config.issuer, config.authorization_endpoint, config.token_endpoint, config.redirect_uri] {
+    let u = url.parse(raw)?
+    if u.scheme != "https" || u.host.is_empty() || u.userinfo.is_some() || u.fragment.is_some() || u.query.is_some() {
+      return Err("expected HTTPS OIDC URL without credentials, query or fragment")
+    }
+  }
+  if config.client_id.trim().is_empty() || config.jwks.keys.is_empty() {
+    return Err("incomplete OIDC config")
+  }
+  let empty: Map[String, Attempt] = Map.new()
+  Ok(Oidc { config, attempts: await Mutex.new(empty)?, transport })
+}
+
+fn parameter(pairs: Array[(String, String)], name: String) -> Result[String, String] {
+  let mut value: Option[String] = None
+  for (k, v) in pairs {
+    if k == name {
+      if value.is_some() || v.is_empty() {
+        return Err("invalid callback parameter")
+      }
+      value = Some(v)
+    }
+  }
+  value.ok_or("missing callback parameter")
+}
+
+fn verify(config: OidcConfig, body: String, nonce: String, now: Int) -> Result[Identity, String] {
+  let json = serde.parse_json(body)?
+  if serde.get_field(json, "error").is_some() {
+    return Err("exchange failed")
+  }
+  let token = serde.get_field(json, "id_token").ok_or("missing id token")?.as_string().ok_or("invalid id token")?
+  let options = jwt.VerifyOptions {
+    now, leeway_secs: 0, expected_iss: Some(config.issuer), expected_aud: Some(config.client_id),
+    require_exp: true, reject_future_iat: true, max_age_secs: Some(300),
+  }
+  let claims = jwt.verify_with_jwks(config.jwks, token, options)?
+  let subject = claims.sub.ok_or("missing subject")?
+  let mut matched = false
+  for (name, value) in claims.extra {
+    if name == "nonce" { matched = value.as_string() == Some(nonce) }
+    if name == "azp" && value.as_string() != Some(config.client_id) {
+      return Err("wrong authorized party")
+    }
+  }
+  if !matched || subject.trim().is_empty() {
+    return Err("invalid login")
+  }
+  Ok(Identity { issuer: config.issuer, subject })
+}
+
+impl Oidc {
+  pub async fn begin(self: Self) -> Result[http.Response, String] effects { Async, Random, Clock } {
+    let state = await random_id()?
+    let browser = await random_id()?
+    let nonce = await random_id()?
+    let verifier = await random_id()?
+    let challenge = bytes.base64url(hash.sha256_bytes(bytes.utf8(verifier)?)?)?
+    let c = self.config
+    let location = url.parse(c.authorization_endpoint)?.with_query([
+      ("client_id", c.client_id), ("redirect_uri", c.redirect_uri), ("response_type", "code"),
+      ("scope", "openid"), ("state", state), ("nonce", nonce),
+      ("code_challenge", challenge), ("code_challenge_method", "S256"),
+    ])?.to_string()
+    let now = await timestamp()?
+    let attempt = Attempt { browser, nonce, verifier, expires_at: now + 300 }
+    let saved = await Mutex.with(self.attempts, fn(entries: Map[String, Attempt]) {
+      let mut next = entries
+      if entries.len() >= 1024 {
+        for id in entries.keys() {
+          if entries.get(id).unwrap().expires_at <= now { next = next.remove(id) }
+        }
+      }
+      if next.len() >= 1024 { (next, false) } else { (next.insert(state, attempt), true) }
+    })?
+    if !saved {
+      return Err("too many pending logins")
+    }
+    http.empty(302).with_header("location", location).with_header("cache-control", "no-store").set_cookie("__Host-sekisho-flow", browser, 300)
+  }
+
+  async fn complete(self: Self, req: http.Request) -> Result[Identity, String] effects { Async, Clock, Network } {
+    let c = self.config
+    if req.method != "GET" || http.path_only(req) != url.parse(c.redirect_uri)?.path {
+      return Err("invalid callback")
+    }
+    let pairs = req.query()?
+    for (name, value) in pairs {
+      if name == "error" || (name == "iss" && value != c.issuer) {
+        return Err("invalid login")
+      }
+    }
+    let state = parameter(pairs, "state")?
+    let code = parameter(pairs, "code")?
+    let browser = cookie(req, "__Host-sekisho-flow")?.ok_or("missing login cookie")?
+    let pending = await Mutex.with(self.attempts, fn(entries: Map[String, Attempt]) {
+      let found = entries.get(state)
+      (entries.remove(state), found)
+    })?
+    let attempt = pending.ok_or("unknown login")?
+    if attempt.expires_at <= (await timestamp()?) || attempt.browser != browser {
+      return Err("invalid login")
+    }
+    let form = url.build_query([
+      ("grant_type", "authorization_code"), ("client_id", c.client_id), ("code", code),
+      ("redirect_uri", c.redirect_uri), ("code_verifier", attempt.verifier),
+    ])?
+    let transport = self.transport
+    let body = await transport.exchange(c.token_endpoint, form)?
+    verify(c, body, attempt.nonce, await timestamp()?)
+  }
+}
+
+impl Provider for Oidc {
+  async fn authenticate(self: Self, req: http.Request) -> Result[Identity, String] effects { Async, Clock, Network } {
+    (await self.complete(req)).ok().ok_or("authentication failed")
+  }
+}

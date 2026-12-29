@@ -1,0 +1,52 @@
+{
+  "schemaVersion": 1,
+  "abiVersion": 4,
+  "packages": [
+    {
+      "name": "booking",
+      "version": "0.1.0",
+      "source": "root",
+      "sha256": "3e05566712b1dcbb995c974643a1e0e89f1b5a4aa643323c95bf9253d45f1027",
+      "license": null,
+      "effects": [],
+      "dependencies": {
+        "michi": 1,
+        "sekisho": 2
+      }
+    },
+    {
+      "name": "michi",
+      "version": "0.1.0",
+      "source": "git",
+      "sha256": "a68b0c5cb5a925e50774963b9de2f7024848715f556590f66d424dd107257753",
+      "git": "https://github.com/ks250206/michi.git",
+      "rev": "550de7dccb3bef669fb496e26f830012141c6749",
+      "license": "MIT",
+      "effects": [
+        "Async",
+        "Clock",
+        "Console",
+        "FileSystem",
+        "Network",
+        "Process"
+      ],
+      "dependencies": {}
+    },
+    {
+      "name": "sekisho",
+      "version": "0.1.0",
+      "source": "path",
+      "sha256": "e940a22b08b0fdc90e0234b6c836fe98c711aacbbf0e824f3835af59ee4ebcd9",
+      "license": null,
+      "effects": [
+        "Async",
+        "Clock",
+        "Network",
+        "Random"
+      ],
+      "dependencies": {
+        "michi": 1
+      }
+    }
+  ]
+}

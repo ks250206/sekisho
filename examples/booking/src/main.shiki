@@ -1,0 +1,87 @@
+import oidc_flow
+import std.http
+import michi
+import sekisho
+
+fn grants(id: sekisho.Identity) -> Array[sekisho.Permission] {
+  if id.issuer != "test.example" {
+    return []
+  }
+  let basic = [sekisho.Permission { name: "booking.read" }, sekisho.Permission { name: "booking.create" }]
+  match id.subject {
+    "member-private" => basic,
+    "admin-private" => basic.push(sekisho.Permission { name: "booking.approve" }),
+    _ => [],
+  }
+}
+
+struct Booking {}
+
+impl michi.SyncHandler for Booking {
+  fn respond(self: Self, ctx: michi.Context) -> Result[http.Response, michi.Error] {
+    let user = sekisho.current(ctx)?.ok_or(michi.Unauthorized("Unauthorized"))?
+    assert user.identity.issuer == "test.example"
+    Ok(http.empty(200))
+  }
+}
+
+fn post(path: String) -> http.Request {
+  http.post(path).with_header("origin", "https://booking.example")
+}
+
+async fn sign_in(sessions: sekisho.Sessions, name: String) -> String effects { Async, Clock, Random, Network } {
+  let identity = sekisho.Identity { issuer: "test.example", subject: name }
+  let test = sekisho.TestProvider { identity: Some(identity) }
+  let response = (await sessions.login(http.get("/callback"), test, grants)).unwrap()
+  assert response.status == 204
+  let header = response.header("set-cookie").unwrap()
+  assert header.starts_with("__Host-sekisho=")
+  assert header.contains("Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=")
+  header.split(";")[0]
+}
+
+async fn main() effects { Async, Clock, Random, Network, Console } {
+  let store = (await sekisho.memory_store(32)).unwrap()
+  let sessions = sekisho.sessions(store, 3600).unwrap()
+  let app = sessions.router("https://booking.example").unwrap()
+    .on_sync("GET", "/bookings", "booking.read", Booking {})
+    .on_sync("POST", "/bookings", "booking.create", Booking {})
+    .on_sync("POST", "/approve", "booking.approve", Booking {})
+    .on_sync("POST", "/other", "unlisted", Booking {})
+    .build()
+  let member = await sign_in(sessions, "member-private")
+  let admin = await sign_in(sessions, "admin-private")
+  let approve = post("/approve")
+  let authorized = approve.with_header("cookie", admin)
+  assert (await app.fetch(approve)).status == 401
+  assert (await app.fetch(approve.with_header("cookie", member))).status == 403
+  assert (await app.fetch(authorized)).status == 200
+  assert (await app.fetch(post("/other").with_header("cookie", admin))).status == 403
+  assert (await app.fetch(http.get("/bookings").with_header("cookie", member))).status == 200
+  assert (await app.fetch(post("/bookings").with_header("cookie", member))).status == 200
+  assert (await app.fetch(approve)).status == 401
+  println("approve: anonymous 401, member 403, admin 200")
+  assert (await app.fetch(http.post("/approve").with_header("cookie", admin))).status == 403
+  assert (await app.fetch(http.post("/logout").with_header("origin", "https://other.example").with_header("cookie", admin))).status == 403
+  assert (await app.fetch(authorized)).status == 200
+  let logout = await app.fetch(post("/logout").with_header("cookie", admin))
+  assert logout.status == 204 && logout.header("set-cookie").unwrap().contains("Max-Age=0")
+  assert (await app.fetch(authorized)).status == 401
+  (await sessions.revoke(http.get("/").with_header("cookie", member))).unwrap()
+  assert (await app.fetch(http.get("/bookings").with_header("cookie", member))).status == 401
+  println("csrf 403, logout 401, revoked 401")
+  let original = await sign_in(sessions, "member-private")
+  let request = http.get("/callback").with_header("cookie", original)
+  let fixture = sekisho.TestProvider { identity: Some(sekisho.Identity { issuer: "test.example", subject: "admin-private" }) }
+  let rotated = (await sessions.login(request, fixture, grants)).unwrap().header("set-cookie").unwrap().split(";")[0]
+  assert original != rotated
+  assert (await app.fetch(http.get("/bookings").with_header("cookie", original))).status == 401
+  assert (await app.fetch(approve.with_header("cookie", rotated))).status == 200
+  let short = sekisho.sessions(store, 1).unwrap()
+  let temporary = await sign_in(short, "admin-private")
+  let _ = await Task.sleep(1100)
+  assert (await app.fetch(approve.with_header("cookie", temporary))).status == 401
+  println("expired 401")
+  await oidc_flow.check_flow(sessions)
+  println("OIDC callback OK")
+}

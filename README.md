@@ -1,2 +1,92 @@
-# sekisho
-Authentication and authorization for Shiki applications.
+# sekisho（関所）
+
+[Shiki](https://github.com/ks250206/shiki-lang) Edition 2026 の [michi](https://github.com/ks250206/michi) アプリで、OIDC ログイン、Cookie セッション、操作ごとの権限チェックを組み合わせるライブラリです。
+
+## 予約 API を試す
+
+[Shiki CLI 0.14.0](https://github.com/ks250206/shiki-lang/releases/tag/v0.14.0) と Git を使用します。検証スクリプトには Bash と `cmp` が必要です。開発・実行とも Python は不要です。
+
+```sh
+git clone https://github.com/ks250206/sekisho.git
+cd sekisho
+shiki run examples/booking --locked --policy examples/booking/policy.json
+```
+
+```text
+approve: anonymous 401, member 403, admin 200
+csrf 403, logout 401, revoked 401
+expired 401
+OIDC callback OK
+```
+
+依存関係の取得後、サンプルはプロセス内でリクエストを処理します。[ポリシー](examples/booking/policy.json) が許可するのは OS の乱数だけです。予約の永続化や外部 IdP への通信は行いません。
+
+| 操作 | 未ログイン | 一般利用者 | 管理者 |
+| --- | --- | --- | --- |
+| 閲覧 `GET /bookings` | 401 | 200 | 200 |
+| 作成 `POST /bookings` | 401 | 200 | 200 |
+| 承認 `POST /approve` | 401 | 403 | 200 |
+| 未付与の操作 `POST /other` | 401 | 403 | 403 |
+
+表は CSRF 検証に通った場合の応答です。更新系のリクエストでは、ログイン状態を問わず、設定した公開オリジンと一致する単一の `Origin` が必要です。`Sec-Fetch-Site` があれば `same-origin` のみ受け付けます。
+
+## アプリへの導入
+
+アプリと同じ親ディレクトリにこのリポジトリを置き、アプリ側で実行します。michi はサンプルと同じリビジョンに揃えます。
+
+```sh
+shiki add michi --git https://github.com/ks250206/michi.git --rev 550de7dccb3bef669fb496e26f830012141c6749
+shiki add sekisho --path ../sekisho
+```
+
+[予約サンプル](examples/booking/src/main.shiki) と同じく、起動時にストアを一度作成し、保護対象のルートごとに権限名を指定します。次の例ではセッションの有効期間を 3,600 秒に設定しています。
+
+```shiki
+let store = (await sekisho.memory_store(1024)).unwrap()
+let sessions = sekisho.sessions(store, 3600).unwrap()
+let app = sessions.router("https://booking.example").unwrap()
+  .on_sync("GET", "/bookings", "booking.read", Booking {})
+  .on_sync("POST", "/bookings", "booking.create", Booking {})
+  .on_sync("POST", "/approve", "booking.approve", Booking {})
+  .build()
+```
+
+- `on_sync` は `michi.SyncHandler`、`on` は `michi.Handler` 用です。権限名は完全一致で、空の名前は拒否します。`build()` 後の通常の michi ルートにはこのチェックは自動で付きません。
+- `sessions.router` は `michi.secure_headers()`、`michi.csrf(origin)`、セッション取得と `POST /logout` を組み込みます。ハンドラでは `sekisho.current(ctx)?` でリクエスト固有の `Option[User]` を取得できます。
+- `Provider` が検証した発行者と主体の組を、アプリの `grants` 関数で `Array[sekisho.Permission]` に変換します。未登録の組には空配列を返してください。権限はセッション発行時に確定するため、権限変更を即時反映する場合は関連セッションを失効させます。
+- `sekisho.TestProvider` はテスト専用です。固定した利用者または認証失敗を返します。公開エンドポイントで使用しないでください。
+
+## OIDC を接続する
+
+HTTPS の公開クライアント向けに Authorization Code フローと PKCE（S256）を使います。サーバー側で信頼する発行者のメタデータを設定し、公開鍵セットは `std.jwt` で読み込みます。
+
+```shiki
+let config = sekisho.OidcConfig {
+  issuer: "https://issuer.example",
+  authorization_endpoint: "https://issuer.example/authorize",
+  token_endpoint: "https://issuer.example/token",
+  client_id: "booking",
+  redirect_uri: "https://booking.example/callback",
+  jwks: jwt.parse_jwks(trusted_jwks)?,
+}
+let provider = await sekisho.oidc(config)?
+```
+
+1. アプリ起動時に作成した `provider` を共有します。`GET /login` で `await provider.begin()` の応答を返すと、認証先へリダイレクトします。
+2. 登録した `GET /callback` で `await sessions.oidc_callback(req, provider, grants, "/bookings")` を呼びます。失敗時は `michi.default_error` で応答します。成功時はセッション Cookie を設定し、ログイン用 Cookie を削除してローカルパスに 303 で戻します。
+3. その他のリクエストは `await app.fetch(req)` に渡します。乱数の生成には `Random` 効果が必要です。michi の通常の Handler の外側でログイン開始とコールバックを処理し、実環境のポリシーで乱数とトークンエンドポイントへの DNS・HTTPS 通信を許可してください。
+
+認証中の状態は最大 1,024 件をプロセス内に保存し、5 分で期限切れになります。コールバックでは一度だけ使える state とブラウザの Cookie を照合します。トークンの署名、発行者、対象クライアント、期限、発行時刻を `std.jwt.verify_with_jwks` で検証し、nonce と指定時の azp も照合します。単一の文字列の aud を扱います。発行者の自動検出や署名鍵の自動更新は行いません。鍵のローテーションに合わせて設定を更新してください。
+
+[ローカルの OIDC 動作例](examples/booking/src/oidc_flow.shiki) は `Exchange` をテスト用に差し替え、実行時に生成した鍵で署名した ID トークンを検証します。
+
+## セッションとログの扱い
+
+- Cookie は `__Host-sekisho`、`Path=/`、`Secure`、`HttpOnly`、`SameSite=Lax` を使用します。ログインごとに OS の乱数 32 バイトから新しい ID を発行し、以前のセッションを失効させます。
+- ストアのキーには ID の SHA-256 ダイジェストを渡します。`sessions.revoke(req)` は対象リクエストのセッションを失効させ、`POST /logout` は Cookie も削除します。期限はサーバー側でも検証します。
+- `MemoryStore` は単一プロセス用です。再起動でセッションが消えます。複数台で運用する場合は `SessionStore` を共有ストアで実装し、ログイン開始とコールバックは同じプロセスに振り分けてください。
+- Cookie、認証ヘッダー、コールバックのクエリ、トークン応答をログに出さないよう、アプリとリバースプロキシの両方を設定してください。
+
+## 検証
+
+`scripts/check.sh` は CI と共通です。ライブラリとサンプルの `shiki fmt --check`、`shiki check`、`shiki lint`、ライブラリの `shiki test` を実行し、サンプルの標準出力・標準エラーを [許可した出力](examples/booking/expected.txt) と照合します。
