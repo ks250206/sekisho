@@ -1,0 +1,32 @@
+import std.http
+import std.bytes
+
+pub struct Identity {
+  pub issuer: String,
+  pub subject: String,
+}
+
+pub trait Provider {
+  async fn authenticate(self: Self, req: http.Request) -> Result[Identity, String] effects { Async, Clock, Network }
+}
+
+pub fn cookie(req: http.Request, name: String) -> Result[Option[String], String] {
+  let mut found: Option[String] = None
+  for (k, v) in req.cookies()? {
+    if k == name {
+      if found.is_some() {
+        return Err("ambiguous cookie")
+      }
+      found = Some(v)
+    }
+  }
+  Ok(found)
+}
+
+pub async fn timestamp() -> Result[Int, String] effects { Async, Clock } {
+  Ok((await Clock.now_millis()?) / 1000)
+}
+
+pub async fn random_id() -> Result[String, String] effects { Async, Random } {
+  bytes.hex(await Random.bytes(32)?)
+}

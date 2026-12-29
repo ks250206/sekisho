@@ -1,0 +1,214 @@
+import michi
+import std.http
+pub import provider.{Identity, Provider}
+import provider.{timestamp, random_id, cookie}
+pub import oidc.{Oidc, OidcConfig, oidc, oidc_with, Exchange}
+import std.hash
+
+pub struct Permission { pub name: String }
+
+pub struct User {
+  pub identity: Identity,
+  pub permissions: Array[Permission],
+}
+
+pub fn permits(user: User, action: Permission) -> Bool {
+  if action.name.trim().is_empty() {
+    return false
+  }
+  for grant in user.permissions {
+    if grant.name == action.name {
+      return true
+    }
+  }
+  false
+}
+
+/// For offline tests only. No request data participates in identity selection.
+pub struct TestProvider { pub identity: Option[Identity] }
+
+impl Provider for TestProvider {
+  async fn authenticate(self: Self, _req: http.Request) -> Result[Identity, String] effects { Async } {
+    self.identity.ok_or("unauthenticated")
+  }
+}
+
+pub struct Session {
+  pub user: User,
+  pub expires_at: Int,
+}
+
+/// Keys are SHA-256 digests of opaque cookies. Times are Unix seconds.
+pub trait SessionStore {
+  async fn put(self: Self, key: String, session: Session, now: Int) -> Result[Unit, String] effects { Async, Network }
+  async fn find(self: Self, key: String) -> Result[Option[Session], String] effects { Async, Network }
+  async fn revoke(self: Self, key: String) -> Result[Unit, String] effects { Async, Network }
+}
+
+pub struct MemoryStore {
+  entries: Mutex[Map[String, Session]],
+  capacity: Int,
+}
+
+pub async fn memory_store(capacity: Int) -> Result[MemoryStore, String] effects { Async } {
+  if capacity < 1 {
+    return Err("invalid capacity")
+  }
+  let entries: Map[String, Session] = Map.new()
+  Ok(MemoryStore { entries: await Mutex.new(entries)?, capacity })
+}
+
+impl SessionStore for MemoryStore {
+  async fn put(self: Self, key: String, session: Session, now: Int) -> Result[Unit, String] effects { Async } {
+    let limit = self.capacity
+    let saved = await Mutex.with(self.entries, fn(entries: Map[String, Session]) {
+      let mut next = entries
+      if entries.len() >= limit {
+        for id in entries.keys() {
+          if entries.get(id).unwrap().expires_at <= now { next = next.remove(id) }
+        }
+      }
+      if next.len() >= limit || next.get(key).is_some() {
+        (next, false)
+      } else {
+        (next.insert(key, session), true)
+      }
+    })?
+    if saved { Ok(()) } else { Err("session unavailable") }
+  }
+
+  async fn find(self: Self, key: String) -> Result[Option[Session], String] effects { Async } {
+    await Mutex.with(self.entries, fn(entries: Map[String, Session]) { (entries, entries.get(key)) })
+  }
+
+  async fn revoke(self: Self, key: String) -> Result[Unit, String] effects { Async } {
+    await Mutex.with(self.entries, fn(entries: Map[String, Session]) { (entries.remove(key), ()) })
+  }
+}
+
+fn user_key() -> michi.LocalKey[User] { michi.json_key[User]("sekisho.user") }
+
+pub fn current(ctx: michi.Context) -> Result[Option[User], michi.Error] {
+  michi.get_local(ctx.locals, user_key())
+}
+
+fn key_of(req: http.Request) -> Result[Option[String], String] {
+  let Some(raw) = cookie(req, "__Host-sekisho")? else {
+    return Ok(None)
+  }
+  Ok(Some(hash.sha256_text(raw)?))
+}
+
+pub struct Sessions {
+  store: dyn SessionStore + Send + Sync,
+  lifetime: Int,
+}
+
+pub fn sessions(store: dyn SessionStore + Send + Sync, lifetime: Int) -> Result[Sessions, String] {
+  if lifetime < 1 || lifetime > 31536000 {
+    return Err("invalid session lifetime")
+  }
+  Ok(Sessions { store, lifetime })
+}
+
+fn unavailable() -> michi.Error { michi.Internal("session unavailable") }
+fn denied() -> michi.Error { michi.Unauthorized("Unauthorized") }
+
+impl Sessions {
+  /// Authenticate before issuing a fresh cookie. Resolve grants in application code.
+  pub async fn login(self: Self, req: http.Request, provider: dyn Provider + Send + Sync, grants: fn(Identity) -> Array[Permission]) -> Result[http.Response, michi.Error] effects { Async, Clock, Network, Random } {
+    let previous = key_of(req).ok().ok_or(denied())?
+    let identity = (await provider.authenticate(req)).ok().ok_or(denied())?
+    if identity.issuer.trim().is_empty() || identity.subject.trim().is_empty() {
+      return Err(denied())
+    }
+    let now = (await timestamp()).ok().ok_or(unavailable())?
+    let raw = (await random_id()).ok().ok_or(unavailable())?
+    let key = hash.sha256_text(raw).ok().ok_or(unavailable())?
+    let user = User { identity, permissions: grants(identity) }
+    let record = Session { user, expires_at: now + self.lifetime }
+    let store = self.store
+    if let Some(old) = previous { (await store.revoke(old)).ok().ok_or(unavailable())? }
+    (await store.put(key, record, now)).ok().ok_or(unavailable())?
+    http.empty(204).with_header("cache-control", "no-store").set_cookie("__Host-sekisho", raw, self.lifetime).ok().ok_or(unavailable())
+  }
+
+  /// Use a local redirect so the callback URL does not remain in the browser.
+  pub async fn oidc_callback(self: Self, req: http.Request, provider: Oidc, grants: fn(Identity) -> Array[Permission], destination: String) -> Result[http.Response, michi.Error] effects { Async, Clock, Network, Random } {
+    let redirect = http.redirect(303, destination).ok().ok_or(unavailable())?
+    let response = await self.login(req, provider, grants)?
+    let session_cookie = response.header("set-cookie").ok_or(unavailable())?
+    redirect.with_header("cache-control", "no-store").with_header("referrer-policy", "no-referrer").with_header("set-cookie", session_cookie).set_cookie("__Host-sekisho-flow", "", 0).ok().ok_or(unavailable())
+  }
+
+  pub async fn revoke(self: Self, req: http.Request) -> Result[Unit, michi.Error] effects { Async, Network } {
+    let store = self.store
+    if let Some(key) = key_of(req).ok().ok_or(denied())? {
+      (await store.revoke(key)).ok().ok_or(unavailable())?
+    }
+    Ok(())
+  }
+
+  pub fn router(self: Self, origin: String) -> Result[ProtectedRouter, String] {
+    if !origin.starts_with("https://") {
+      return Err("HTTPS origin required")
+    }
+    Ok(ProtectedRouter { inner: michi.router().use_mw(michi.secure_headers()).use_mw(michi.csrf(origin)?).use_mw(self).post("/logout", Logout { sessions: self }) })
+  }
+}
+
+impl michi.Middleware for Sessions {
+  async fn prepare_locals(self: Self, ctx: michi.Context) -> Result[michi.Locals, michi.Error] effects { Async, Clock, Network } {
+    let Some(key) = key_of(ctx.req).ok().ok_or(denied())? else {
+      return Ok(ctx.locals)
+    }
+    let store = self.store
+    let Some(record) = (await store.find(key)).ok().ok_or(unavailable())? else {
+      return Ok(ctx.locals)
+    }
+    if record.expires_at <= (await timestamp()).ok().ok_or(unavailable())? {
+      (await store.revoke(key)).ok().ok_or(unavailable())?
+      return Ok(ctx.locals)
+    }
+    michi.set_local(ctx.locals, user_key(), record.user)
+  }
+}
+
+struct Logout { sessions: Sessions }
+
+impl michi.Handler for Logout {
+  async fn handle(self: Self, ctx: michi.Context) -> Result[http.Response, michi.Error] effects { Async, Network } {
+    await self.sessions.revoke(ctx.req)?
+    http.empty(204).with_header("cache-control", "no-store").set_cookie("__Host-sekisho", "", 0).ok().ok_or(unavailable())
+  }
+}
+
+pub struct Require { action: Permission }
+
+pub fn require(name: String) -> Require { Require { action: Permission { name } } }
+
+impl michi.Middleware for Require {
+  async fn before(self: Self, ctx: michi.Context) -> Result[Option[http.Response], michi.Error] effects { Async } {
+    let user = current(ctx)?.ok_or(denied())?
+    if !permits(user, self.action) {
+      return Err(michi.Forbidden("Forbidden"))
+    }
+    Ok(None)
+  }
+}
+
+/// Every registered operation must declare its permission. Use build() to
+/// hand the completed route group to michi for dispatch.
+pub struct ProtectedRouter { inner: michi.Router }
+
+impl ProtectedRouter {
+  pub fn on(self: Self, method: String, path: String, permission: String, handler: dyn michi.Handler + Send + Sync) -> Self {
+    ProtectedRouter { inner: self.inner.on_with(method, path, [require(permission)], handler) }
+  }
+
+  pub fn on_sync(self: Self, method: String, path: String, permission: String, handler: dyn michi.SyncHandler + Send + Sync) -> Self {
+    ProtectedRouter { inner: self.inner.on_sync_with(method, path, [require(permission)], handler) }
+  }
+
+  pub fn build(self: Self) -> michi.Router { self.inner }
+}

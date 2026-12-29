@@ -1,0 +1,75 @@
+import std.http
+import std.hash
+import michi
+import sekisho
+import sekisho.{SessionStore, Provider}
+
+fn identity() -> sekisho.Identity {
+  sekisho.Identity { issuer: "https://issuer.example", subject: "user" }
+}
+
+fn record(expires_at: Int) -> sekisho.Session {
+  let user = sekisho.User { identity: identity(), permissions: [sekisho.Permission { name: "read" }] }
+  sekisho.Session { user, expires_at }
+}
+
+@test fn exact_permissions_only() {
+  let user = record(10).user
+  assert sekisho.permits(user, sekisho.Permission { name: "read" })
+  for action in ["", " ", "READ", "read.all", "*"] {
+    assert !sekisho.permits(user, sekisho.Permission { name: action })
+  }
+}
+
+@test async fn store_capacity_expiry_and_revocation() effects { Async, Network } {
+  let store = (await sekisho.memory_store(1)).unwrap()
+  assert sekisho.sessions(store, 0).is_err()
+  assert sekisho.sessions(store, 1).unwrap().router("http://app.example").is_err()
+  (await store.put("a", record(100), 10)).unwrap()
+  assert (await store.put("b", record(110), 99)).is_err()
+  (await store.put("b", record(110), 100)).unwrap()
+  assert (await store.find("a")).unwrap().is_none()
+  assert (await store.find("b")).unwrap().unwrap().expires_at == 110
+  (await store.revoke("b")).unwrap()
+  assert (await store.find("b")).unwrap().is_none()
+}
+
+@test async fn offline_provider_uses_only_the_fixture() effects { Async, Network, Clock } {
+  let req = http.get("/?subject=untrusted")
+  let fixture = sekisho.TestProvider { identity: Some(identity()) }
+  assert (await fixture.authenticate(req)).unwrap().subject == "user"
+  let absent = sekisho.TestProvider { identity: None }
+  assert (await absent.authenticate(req)).is_err()
+}
+
+struct Page {}
+impl michi.SyncHandler for Page {
+  fn respond(self: Self, ctx: michi.Context) -> Result[http.Response, michi.Error] {
+    let user = sekisho.current(ctx)?.unwrap()
+    assert user.identity.subject == "user"
+    Ok(http.empty(200))
+  }
+}
+
+@test async fn request_isolation_and_default_denial() effects { Async, Network, Clock, Console } {
+  let store = (await sekisho.memory_store(4)).unwrap()
+  let key = hash.sha256_text("fixture").unwrap()
+  (await store.put(key, record(4102444800), 0)).unwrap()
+  let sessions = sekisho.sessions(store, 60).unwrap()
+  let app = sessions.router("https://app.example").unwrap()
+    .on_sync("GET", "/", "read", Page {})
+    .on_sync("GET", "/blank", "", Page {})
+    .on_sync("GET", "/unknown", "unknown", Page {})
+    .build()
+  let cookie = "__Host-sekisho=fixture"
+  let req = http.get("/").with_header("cookie", cookie)
+  assert (await app.fetch(req)).status == 200
+  assert (await app.fetch(http.get("/"))).status == 401
+  assert (await app.fetch(http.get("/blank").with_header("cookie", cookie))).status == 403
+  assert (await app.fetch(http.get("/unknown").with_header("cookie", cookie))).status == 403
+  assert (await app.fetch(req.with_header("cookie", cookie))).status == 401
+  (await store.revoke(key)).unwrap()
+  (await store.put(key, record(1), 0)).unwrap()
+  assert (await app.fetch(req)).status == 401
+  assert (await store.find(key)).unwrap().is_none()
+}

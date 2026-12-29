@@ -1,0 +1,90 @@
+import sekisho
+import std.bytes
+import std.crypto
+import std.hash
+import std.http
+import std.jwt
+import std.serde
+import std.url
+
+// Local stand-in for the IdP's authorization request and token endpoint.
+struct LocalIssuer {
+  seed: Array[Int],
+  authorization: Mutex[Array[(String, String)]],
+}
+
+fn field(fields: Array[(String, String)], name: String) -> String {
+  for (k, v) in fields {
+    if k == name {
+      return v
+    }
+  }
+  ""
+}
+
+impl sekisho.Exchange for LocalIssuer {
+  async fn exchange(self: Self, endpoint: String, form: String) -> Result[String, String] effects { Async, Clock } {
+    let submitted = url.parse_query(form)?
+    let auth = await Mutex.with(self.authorization, fn(pairs: Array[(String, String)]) { (pairs, pairs) })?
+    assert endpoint == "https://issuer.example/token"
+    assert field(submitted, "grant_type") == "authorization_code"
+    assert field(submitted, "client_id") == "booking"
+    assert field(submitted, "redirect_uri") == "https://booking.example/callback"
+    assert field(auth, "code_challenge_method") == "S256"
+    let verifier = field(submitted, "code_verifier")
+    assert verifier.len() == 64
+    assert field(auth, "code_challenge") == bytes.base64url(hash.sha256_bytes(bytes.utf8(verifier)?)?)?
+    let code = field(submitted, "code")
+    let now = (await Clock.now_millis()?) / 1000
+    let aud = if code == "other-client" { "other" } else { "booking" }
+    let nonce = if code == "wrong-nonce" { "other" } else { field(auth, "nonce") }
+    let claims = jwt.Claims {
+      sub: Some("oidc-private"), iss: Some("https://issuer.example"), aud: Some(aud),
+      exp: Some(now + 60), iat: Some(now), nbf: None, extra: [("nonce", serde.Text(nonce))],
+    }
+    let token = jwt.sign_ed25519(self.seed, claims)?
+    Ok(serde.stringify_json(serde.Object([("id_token", serde.Text(token))])))
+  }
+}
+
+fn grants(id: sekisho.Identity) -> Array[sekisho.Permission] {
+  assert id.issuer == "https://issuer.example" && id.subject == "oidc-private"
+  [sekisho.Permission { name: "booking.read" }]
+}
+
+pub async fn check_flow(sessions: sekisho.Sessions) effects { Async, Clock, Network, Random } {
+  let seed = (await Random.bytes(32)).unwrap()
+  let public = bytes.base64url(crypto.ed25519_public(seed).unwrap()).unwrap()
+  let key = serde.Object([("kty", serde.Text("OKP")), ("crv", serde.Text("Ed25519")), ("x", serde.Text(public))])
+  let keys = serde.stringify_json(serde.Object([("keys", serde.List([key]))]))
+  let config = sekisho.OidcConfig {
+    issuer: "https://issuer.example", client_id: "booking", jwks: jwt.parse_jwks(keys).unwrap(),
+    authorization_endpoint: "https://issuer.example/authorize", token_endpoint: "https://issuer.example/token",
+    redirect_uri: "https://booking.example/callback",
+  }
+  let empty: Array[(String, String)] = []
+  let authorization = (await Mutex.new(empty)).unwrap()
+  let local = LocalIssuer { seed, authorization }
+  let provider = (await sekisho.oidc_with(config, local)).unwrap()
+  for code in ["other-client", "wrong-nonce", "valid-private-code"] {
+    let redirect = (await provider.begin()).unwrap()
+    let fields = url.parse(redirect.header("location").unwrap()).unwrap().query_params().unwrap()
+    let _ = (await Mutex.with(authorization, fn(_old: Array[(String, String)]) { (fields, ()) })).unwrap()
+    let cookie = redirect.header("set-cookie").unwrap().split(";")[0]
+    let path = "/callback?code=" + code + "&state=" + field(fields, "state")
+    let request = http.get(path).with_header("cookie", cookie)
+    assert (await sessions.login(http.get("/callback?code=private&state=unrelated").with_header("cookie", cookie), provider, grants)).is_err()
+    assert (await sessions.login(http.get(path), provider, grants)).is_err()
+    let result = await sessions.oidc_callback(request, provider, grants, "/bookings")
+    if code == "valid-private-code" {
+      let success = result.unwrap()
+      assert success.status == 303 && success.header("location") == Some("/bookings")
+      let cookies = success.header_values("set-cookie")
+      assert cookies.len() == 2 && cookies[0].starts_with("__Host-sekisho=")
+      assert cookies[1].starts_with("__Host-sekisho-flow=") && cookies[1].contains("Max-Age=0")
+      assert (await sessions.login(request, provider, grants)).is_err()
+    } else {
+      assert result.is_err()
+    }
+  }
+}

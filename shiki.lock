@@ -1,0 +1,35 @@
+{
+  "schemaVersion": 1,
+  "abiVersion": 4,
+  "packages": [
+    {
+      "name": "sekisho",
+      "version": "0.1.0",
+      "source": "root",
+      "sha256": "162fce4b7223f5542913122383d25f54e4d1603d6d7999ceb6ffd033f575654b",
+      "license": null,
+      "effects": [],
+      "dependencies": {
+        "michi": 1
+      }
+    },
+    {
+      "name": "michi",
+      "version": "0.1.0",
+      "source": "git",
+      "sha256": "a68b0c5cb5a925e50774963b9de2f7024848715f556590f66d424dd107257753",
+      "git": "https://github.com/ks250206/michi.git",
+      "rev": "550de7dccb3bef669fb496e26f830012141c6749",
+      "license": "MIT",
+      "effects": [
+        "Async",
+        "Clock",
+        "Console",
+        "FileSystem",
+        "Network",
+        "Process"
+      ],
+      "dependencies": {}
+    }
+  ]
+}
