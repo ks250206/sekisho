@@ -6,8 +6,8 @@
       "name": "sekisho",
       "version": "0.1.0",
       "source": "root",
-      "sha256": "c6173ae939049812a63edd3233738749d921d37bcd2b9dc99cd5d7addaeb7a7a",
-      "license": null,
+      "sha256": "8f4f9061fd8c423df3b179a7e8b687e49ee29be8cd9084ff09e287f2749a494f",
+      "license": "MIT",
       "effects": [],
       "dependencies": {
         "michi": 1

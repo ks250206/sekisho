@@ -2,6 +2,7 @@
 name = "sekisho"
 version = "0.1.0"
 edition = "2026"
+license = "MIT"
 
 [dependencies]
 michi = { git = "https://github.com/ks250206/michi.git", rev = "db50ac561b6b5beaf722c987c4aa31ce645bcf4d" }

@@ -4,7 +4,7 @@
 
 ## 予約 API を試す
 
-[Shiki CLI 0.14.0](https://github.com/ks250206/shiki-lang/releases/tag/v0.14.0) と Git を使用します。検証スクリプトには Bash と `cmp` が必要です。開発・実行とも Python は不要です。
+[Shiki CLI 0.14.1](https://github.com/ks250206/shiki-lang/releases/tag/v0.14.1) と Git を使用します。検証スクリプトには Bash と `cmp` が必要です。開発・実行とも Python は不要です。
 
 ```sh
 git clone https://github.com/ks250206/sekisho.git
@@ -101,3 +101,7 @@ let provider = await sekisho.oidc_remote(config, source)?
 ## 検証
 
 `scripts/check.sh` は CI と共通です。ライブラリとサンプルの `shiki fmt --check`、`shiki check`、`shiki lint`、ライブラリの `shiki test` を実行し、サンプルの標準出力・標準エラーを [許可した出力](examples/booking/expected.txt) と照合します。
+
+## ライセンス
+
+[MIT](LICENSE)。変更点は [CHANGELOG.md](CHANGELOG.md) に記録します。
