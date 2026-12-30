@@ -76,7 +76,18 @@ let provider = await sekisho.oidc(config)?
 2. 登録した `GET /callback` で `await sessions.oidc_callback(req, provider, grants, "/bookings")` を呼びます。失敗時は `michi.default_error` で応答します。成功時はセッション Cookie を設定し、ログイン用 Cookie を削除してローカルパスに 303 で戻します。
 3. その他のリクエストは `await app.fetch(req)` に渡します。乱数の生成には `Random` 効果が必要です。michi の通常の Handler の外側でログイン開始とコールバックを処理し、実環境のポリシーで乱数とトークンエンドポイントへの DNS・HTTPS 通信を許可してください。
 
-認証中の状態は最大 1,024 件をプロセス内に保存し、5 分で期限切れになります。コールバックでは一度だけ使える state とブラウザの Cookie を照合します。トークンの署名、発行者、対象クライアント、期限、発行時刻を `std.jwt.verify_with_jwks` で検証し、nonce と指定時の azp も照合します。単一の文字列の aud を扱います。発行者の自動検出や署名鍵の自動更新は行いません。鍵のローテーションに合わせて設定を更新してください。
+認証中の状態は最大 1,024 件をプロセス内に保存し、5 分で期限切れになります。コールバックでは一度だけ使える state とブラウザの Cookie を照合します。トークンの署名、発行者、対象クライアント、期限、発行時刻を `std.jwt.verify_with_jwks` で検証し、nonce と指定時の azp も照合します。単一の文字列の aud を扱います。発行者の自動検出は行いません。既存の `oidc` と `oidc_with` は従来どおり固定鍵を使います。
+
+### JWKS を HTTPS で更新する
+
+```shiki
+let source = sekisho.KeySource { endpoint: "https://issuer.example/keys", ttl_secs: 300, cooldown_secs: 30 }
+let provider = await sekisho.oidc_remote(config, source)?
+```
+
+発行者ごとに信頼する取得先を設定し、ホストの通信ポリシーで許可します。トークンから URL を組み立てません。リダイレクトなし、上限 64 KiB、タイムアウト 5 秒です。このモードでは `config.jwks` に空の `jwt.Jwks { keys: [] }` を渡せます。固定鍵への切り戻しはありません。
+
+初回・期限切れ・未知の `kid` で再取得します。同じプロバイダーの更新中や再試行間隔内の未解決の要求は失敗します。有効な既知の鍵は引き続き使えます。取得失敗や空の応答でキャッシュを上書きせず、期限を過ぎた鍵は使いません。取得開始からの有効期間と再試行間隔は秒単位で、1 ≤ 間隔 ≤ 有効期間 ≤ 86400 です。`oidc_remote_with` は認可コード交換と鍵取得を個別に差し替えられます。
 
 [ローカルの OIDC 動作例](examples/booking/src/oidc_flow.shiki) は `Exchange` をテスト用に差し替え、実行時に生成した鍵で署名した ID トークンを検証します。
 

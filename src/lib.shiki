@@ -2,7 +2,8 @@ import michi
 import std.http
 pub import provider.{Identity, Provider}
 import provider.{timestamp, random_id, cookie}
-pub import oidc.{Oidc, OidcConfig, oidc, oidc_with, Exchange}
+pub import oidc.{Oidc, OidcConfig, oidc, oidc_with, oidc_remote, oidc_remote_with, Exchange}
+pub import keys.{KeySource, KeyTransport, KeyCache, key_cache}
 import std.hash
 
 pub struct Permission { pub name: String }

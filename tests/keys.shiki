@@ -1,0 +1,47 @@
+import sekisho
+
+struct Fixture {
+  calls: Mutex[Int],
+}
+
+impl sekisho.KeyTransport for Fixture {
+  async fn fetch_keys(self: Self, endpoint: String) -> Result[String, String] effects { Async } {
+    assert endpoint == "https://issuer.example/keys"
+    let call = await Mutex.with(self.calls, fn(n: Int) { (n + 1, n + 1) })?
+    let kid = match call { 1 => "first", 2 => "second", 3 => return Err("offline"), 4 => return Ok("{\"keys\":[]}"), _ => "third" }
+    Ok("{\"keys\":[{\"kid\":\"" + kid + "\",\"kty\":\"OKP\",\"crv\":\"Ed25519\",\"x\":\"11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo\"}]}")
+  }
+}
+
+fn source() -> sekisho.KeySource {
+  sekisho.KeySource { endpoint: "https://issuer.example/keys", ttl_secs: 60, cooldown_secs: 10 }
+}
+
+@test async fn refresh_rotation_failure_expiry_and_retry() effects { Async, Clock, Network } {
+  let calls = (await Mutex.new(0)).unwrap()
+  let fixture = Fixture { calls }
+  let cache = (await sekisho.key_cache(source(), fixture)).unwrap()
+  for endpoint in ["http://issuer.example/keys", "https://user@issuer.example/keys", "https://issuer.example/#keys"] {
+    assert (await sekisho.key_cache(sekisho.KeySource { endpoint, ..source() }, fixture)).is_err()
+  }
+  assert (await sekisho.key_cache(sekisho.KeySource { cooldown_secs: 0, ..source() }, fixture)).is_err()
+  assert (await cache.lookup(Some("first"), 100)).is_ok()
+  assert (await cache.lookup(Some("second"), 109)).is_err()
+  assert (await cache.lookup(Some("second"), 110)).is_ok()
+  assert (await cache.lookup(Some("first"), 111)).is_err()
+  assert (await cache.lookup(Some("unknown"), 120)).is_err()
+  assert (await cache.lookup(Some("second"), 169)).is_ok()
+  assert (await cache.lookup(Some("second"), 170)).is_err()
+  assert (await cache.lookup(None, 179)).is_err()
+  assert (await cache.lookup(Some("third"), 180)).is_ok()
+  assert (await Mutex.with(calls, fn(n: Int) { (n, n) })).unwrap() == 5
+}
+
+@test async fn concurrent_misses_share_one_fetch_budget() effects { Async, Clock, Network } {
+  let calls = (await Mutex.new(0)).unwrap()
+  let cache = (await sekisho.key_cache(source(), Fixture { calls })).unwrap()
+  let _ = await Task.all(["a", "b", "c"], 3, async fn(id: String) -> Bool effects { Async, Clock, Network } {
+    (await cache.lookup(Some(id), 100)).is_err()
+  })
+  assert (await Mutex.with(calls, fn(n: Int) { (n, n) })).unwrap() == 1
+}
