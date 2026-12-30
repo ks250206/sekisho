@@ -6,7 +6,7 @@
       "name": "booking",
       "version": "0.1.0",
       "source": "root",
-      "sha256": "c2b07fd1d795695ec6f39fb57e7b5b17758197902d54546833a2da9abbd9f56c",
+      "sha256": "fb692c97981142b37bc9e88e54033d89255e4f0f44540a4018bc21c249d145e1",
       "license": null,
       "effects": [],
       "dependencies": {
@@ -20,7 +20,7 @@
       "source": "git",
       "sha256": "6c2888f474a5e07a61ee5fb3544aaa9c1f06f1dcb63efed695b4b2546cf2bb2b",
       "git": "https://github.com/ks250206/michi.git",
-      "rev": "db50ac561b6b5beaf722c987c4aa31ce645bcf4d",
+      "rev": "e486c5ff436d980bb92e48219dee25860d781175",
       "license": "MIT",
       "effects": [
         "Async",
@@ -36,7 +36,7 @@
       "name": "sekisho",
       "version": "0.1.0",
       "source": "path",
-      "sha256": "534a644d2a5ebf0ab87dd3549c4ca872fc9c1856d3e040847670eff40d0216c0",
+      "sha256": "a68cde90b1ae8dac48c90ea5c17730dac3255f5ff9d348cb82e4be10bf2ebccc",
       "license": "MIT",
       "effects": [
         "Async",
