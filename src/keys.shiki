@@ -1,0 +1,124 @@
+import std.http
+import std.jwt
+import std.url
+import std.web
+import std.bytes
+
+/// Configure one trusted JWKS endpoint per issuer. Never derive it from a token.
+pub struct KeySource {
+  pub endpoint: String,
+  pub ttl_secs: Int = 300,
+  pub cooldown_secs: Int = 30,
+}
+
+pub trait KeyTransport {
+  async fn fetch_keys(self: Self, endpoint: String) -> Result[String, String] effects { Async, Clock, Network }
+}
+
+pub struct HttpsKeys {}
+impl KeyTransport for HttpsKeys {
+  async fn fetch_keys(self: Self, endpoint: String) -> Result[String, String] effects { Async, Clock, Network } {
+    let client = web.client(web.ClientOptions { max_redirects: 0, max_response_bytes: 65536, .. })?
+    let res = (await web.fetch(client, endpoint, http.get("/"))?).response
+    if res.status != 200 {
+      return Err("JWKS unavailable")
+    }
+    bytes.from_utf8(res.body)
+  }
+}
+
+struct Snapshot {
+  keys: Option[jwt.Jwks],
+  expires: Int,
+  retry_at: Int,
+  loading_until: Int,
+}
+
+pub struct KeyCache {
+  source: KeySource,
+  transport: dyn KeyTransport + Send + Sync,
+  state: Mutex[Snapshot],
+}
+
+pub async fn key_cache(source: KeySource, transport: dyn KeyTransport + Send + Sync) -> Result[KeyCache, String] effects { Async } {
+  let u = url.parse(source.endpoint)?
+  if u.scheme != "https" || u.host.is_empty() || u.userinfo.is_some() || u.fragment.is_some() {
+    return Err("expected a trusted HTTPS JWKS endpoint")
+  }
+  if source.cooldown_secs < 1 || source.cooldown_secs > source.ttl_secs || source.ttl_secs > 86400 {
+    return Err("expected 1 <= cooldown <= TTL <= 86400 seconds")
+  }
+  let state = await Mutex.new(Snapshot { keys: None, expires: 0, retry_at: 0, loading_until: 0 })?
+  Ok(KeyCache { source, transport, state })
+}
+
+enum Lookup { Hit(jwt.Jwks), Refresh, Busy }
+
+fn accepts(keys: jwt.Jwks, kid: Option[String]) -> Bool {
+  if kid.is_none() {
+    return true
+  }
+  for key in keys.keys {
+    if key.kid == kid {
+      return true
+    }
+  }
+  false
+}
+
+async fn load(transport: dyn KeyTransport + Send + Sync, endpoint: String) -> Result[jwt.Jwks, String] effects { Async, Clock, Network } {
+  let text = await transport.fetch_keys(endpoint)?
+  let keys = jwt.parse_jwks(text)?
+  if keys.keys.is_empty() {
+    return Err("empty signing key set")
+  }
+  Ok(keys)
+}
+
+impl KeyCache {
+  /// A miss reserves one refresh for the entire issuer, regardless of kid.
+  pub async fn lookup(self: Self, kid: Option[String], now: Int) -> Result[jwt.Jwks, String] effects { Async, Clock, Network } {
+    let source = self.source
+    let decision = await Mutex.with(self.state, fn(s: Snapshot) {
+      if now < s.expires {
+        if let Some(keys) = s.keys {
+          if accepts(keys, kid) {
+            return (s, Hit(keys))
+          }
+        }
+      }
+      if now < s.loading_until || now < s.retry_at {
+        return (s, Busy)
+      }
+      (Snapshot { loading_until: now + 6, retry_at: now + source.cooldown_secs, ..s }, Refresh)
+    })?
+    match decision {
+      Hit(keys) => return Ok(keys),
+      Busy => return Err("signing keys unavailable"),
+      Refresh => (),
+    }
+    let result = match await Task.timeout(5000, load(self.transport, source.endpoint)) {
+      Ok(response) => response,
+      Err(_) => Err("JWKS request timed out"),
+    }
+    // A cancelled task cannot strand the cache. Ignore a late result if another request took over.
+    let current = await Mutex.with(self.state, fn(s: Snapshot) {
+      if s.loading_until != now + 6 {
+        return (s, false)
+      }
+      let released = Snapshot { loading_until: 0, ..s }
+      match result {
+        Ok(keys) => (Snapshot { keys: Some(keys), expires: now + source.ttl_secs, ..released }, true),
+        Err(_) => (released, true),
+      }
+    })?
+    if !current {
+      return Err("superseded key refresh")
+    }
+    let keys = result?
+    if !accepts(keys, kid) {
+      return Err("unknown signing key")
+    }
+    Ok(keys)
+  }
+}

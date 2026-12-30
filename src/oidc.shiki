@@ -1,3 +1,4 @@
+import keys.{KeyCache, KeySource, KeyTransport, HttpsKeys, key_cache}
 import std.bytes
 import std.hash
 import std.http
@@ -46,6 +47,7 @@ struct Attempt {
 
 pub struct Oidc {
   config: OidcConfig,
+  remote: Option[KeyCache],
   attempts: Mutex[Map[String, Attempt]],
   transport: dyn Exchange + Send + Sync,
 }
@@ -55,17 +57,30 @@ pub async fn oidc(config: OidcConfig) -> Result[Oidc, String] effects { Async } 
 }
 
 pub async fn oidc_with(config: OidcConfig, transport: dyn Exchange + Send + Sync) -> Result[Oidc, String] effects { Async } {
+  await configured(config, transport, None)
+}
+
+pub async fn oidc_remote(config: OidcConfig, source: KeySource) -> Result[Oidc, String] effects { Async } {
+  await oidc_remote_with(config, source, HttpsExchange {}, HttpsKeys {})
+}
+
+pub async fn oidc_remote_with(config: OidcConfig, source: KeySource, exchange: dyn Exchange + Send + Sync, transport: dyn KeyTransport + Send + Sync) -> Result[Oidc, String] effects { Async } {
+  let remote = await key_cache(source, transport)?
+  await configured(config, exchange, Some(remote))
+}
+
+async fn configured(config: OidcConfig, transport: dyn Exchange + Send + Sync, remote: Option[KeyCache]) -> Result[Oidc, String] effects { Async } {
   for raw in [config.issuer, config.authorization_endpoint, config.token_endpoint, config.redirect_uri] {
     let u = url.parse(raw)?
     if u.scheme != "https" || u.host.is_empty() || u.userinfo.is_some() || u.fragment.is_some() || u.query.is_some() {
       return Err("expected HTTPS OIDC URL without credentials, query or fragment")
     }
   }
-  if config.client_id.trim().is_empty() || config.jwks.keys.is_empty() {
+  if config.client_id.trim().is_empty() || (remote.is_none() && config.jwks.keys.is_empty()) {
     return Err("incomplete OIDC config")
   }
   let empty: Map[String, Attempt] = Map.new()
-  Ok(Oidc { config, attempts: await Mutex.new(empty)?, transport })
+  Ok(Oidc { config, remote, attempts: await Mutex.new(empty)?, transport })
 }
 
 fn parameter(pairs: Array[(String, String)], name: String) -> Result[String, String] {
@@ -81,17 +96,22 @@ fn parameter(pairs: Array[(String, String)], name: String) -> Result[String, Str
   value.ok_or("missing callback parameter")
 }
 
-fn verify(config: OidcConfig, body: String, nonce: String, now: Int) -> Result[Identity, String] {
+async fn verify(config: OidcConfig, remote: Option[KeyCache], body: String, nonce: String) -> Result[Identity, String] effects { Async, Clock, Network } {
   let json = serde.parse_json(body)?
   if serde.get_field(json, "error").is_some() {
     return Err("exchange failed")
   }
   let token = serde.get_field(json, "id_token").ok_or("missing id token")?.as_string().ok_or("invalid id token")?
+  let trusted = match remote {
+    Some(cache) => await cache.lookup(jwt.decode_header(token)?.kid, await timestamp()?)?,
+    None => config.jwks,
+  }
+  let now = await timestamp()?
   let options = jwt.VerifyOptions {
     now, leeway_secs: 0, expected_iss: Some(config.issuer), expected_aud: Some(config.client_id),
     require_exp: true, reject_future_iat: true, max_age_secs: Some(300),
   }
-  let claims = jwt.verify_with_jwks(config.jwks, token, options)?
+  let claims = jwt.verify_with_jwks(trusted, token, options)?
   let subject = claims.sub.ok_or("missing subject")?
   let mut matched = false
   for (name, value) in claims.extra {
@@ -164,7 +184,7 @@ impl Oidc {
     ])?
     let transport = self.transport
     let body = await transport.exchange(c.token_endpoint, form)?
-    verify(c, body, attempt.nonce, await timestamp()?)
+    await verify(c, self.remote, body, attempt.nonce)
   }
 }
 

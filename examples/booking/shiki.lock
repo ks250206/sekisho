@@ -36,7 +36,7 @@
       "name": "sekisho",
       "version": "0.1.0",
       "source": "path",
-      "sha256": "f7956246f7231f0e58b90d7496d4f1f62870e3c425c94352f26aa79bc564b8a4",
+      "sha256": "7bf709b6d52f2a331ac85e208c356a72bc47bf66bf971309dfae47372c1a1ed9",
       "license": null,
       "effects": [
         "Async",
