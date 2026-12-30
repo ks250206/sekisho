@@ -6,7 +6,7 @@
       "name": "persistent",
       "version": "0.1.0",
       "source": "root",
-      "sha256": "99f9391c482e864b57c233a5d3326bcdb6bdb8519bebb7750ac7ae6f02fd40d4",
+      "sha256": "7f5dfc61e2bd2b50c9f009651f50d5b77a59b05d1ea25dd595f8fb25199d0a20",
       "license": null,
       "effects": [],
       "dependencies": {
@@ -18,9 +18,9 @@
       "name": "michi",
       "version": "0.1.0",
       "source": "git",
-      "sha256": "52f1c598ecee05223b996551b23c587d245cfdf64d53c9d5a6871081dc8ff1a5",
+      "sha256": "ea3f585d7bad5876ceb627c7d214d7d2e2f45f6c65d9fb0897671512bffabb5d",
       "git": "https://github.com/ks250206/michi.git",
-      "rev": "eff4eb4b37a711756fae228e8b8676a62bdd28a6",
+      "rev": "906d62f42f87e1ad201baa40ccadae98dd55624a",
       "license": "MIT",
       "effects": [
         "Async",
@@ -34,9 +34,9 @@
     },
     {
       "name": "sekisho",
-      "version": "0.1.0",
+      "version": "0.2.0",
       "source": "path",
-      "sha256": "9995cca89363a2b114b6bccf34bd18d039e0a7cad7b2362a96d7e352781918b2",
+      "sha256": "3be05274f380c98c2a17bf0f140cb874c7425e8279c4d0f54b2ec129968ff6a4",
       "license": "MIT",
       "effects": [
         "Async",

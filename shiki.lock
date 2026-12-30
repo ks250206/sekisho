@@ -4,9 +4,9 @@
   "packages": [
     {
       "name": "sekisho",
-      "version": "0.1.0",
+      "version": "0.2.0",
       "source": "root",
-      "sha256": "fa90336bd39c92f5e288d3a27af4aab4eef0910d6fd72b5a0da87f6bdcadb049",
+      "sha256": "4cc763d492ffad54fa43b624175dcfc8fbb194e01678c986e17881334c9a2271",
       "license": "MIT",
       "effects": [],
       "dependencies": {
@@ -17,9 +17,9 @@
       "name": "michi",
       "version": "0.1.0",
       "source": "git",
-      "sha256": "52f1c598ecee05223b996551b23c587d245cfdf64d53c9d5a6871081dc8ff1a5",
+      "sha256": "ea3f585d7bad5876ceb627c7d214d7d2e2f45f6c65d9fb0897671512bffabb5d",
       "git": "https://github.com/ks250206/michi.git",
-      "rev": "eff4eb4b37a711756fae228e8b8676a62bdd28a6",
+      "rev": "906d62f42f87e1ad201baa40ccadae98dd55624a",
       "license": "MIT",
       "effects": [
         "Async",
