@@ -5,4 +5,4 @@ edition = "2026"
 license = "MIT"
 
 [dependencies]
-michi = { git = "https://github.com/ks250206/michi.git", rev = "906d62f42f87e1ad201baa40ccadae98dd55624a" }
+michi = { git = "https://github.com/ks250206/michi.git", rev = "2603e85f831966fb02feae05d4752df64ad09255" }
