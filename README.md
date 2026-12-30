@@ -35,7 +35,7 @@ OIDC callback OK
 アプリと同じ親ディレクトリにこのリポジトリを置き、アプリ側で実行します。michi はサンプルと同じリビジョンに揃えます。
 
 ```sh
-shiki add michi --git https://github.com/ks250206/michi.git --rev 550de7dccb3bef669fb496e26f830012141c6749
+shiki add michi --git https://github.com/ks250206/michi.git --rev db50ac561b6b5beaf722c987c4aa31ce645bcf4d
 shiki add sekisho --path ../sekisho
 ```
 
