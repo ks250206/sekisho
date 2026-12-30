@@ -1,0 +1,69 @@
+// Shared by the in-memory and database sessions.
+import std.http
+import std.hash
+import michi
+import provider.{Identity, Provider, timestamp, random_id, cookie}
+
+pub struct Permission { pub name: String }
+
+pub struct User {
+  pub identity: Identity,
+  pub permissions: Array[Permission],
+}
+
+pub fn permits(user: User, action: Permission) -> Bool {
+  if action.name.trim().is_empty() {
+    return false
+  }
+  for grant in user.permissions {
+    if grant.name == action.name {
+      return true
+    }
+  }
+  false
+}
+
+pub struct Session {
+  pub user: User,
+  pub expires_at: Int,
+}
+
+pub fn key_of(req: http.Request) -> Result[Option[String], String] {
+  let Some(raw) = cookie(req, "__Host-sekisho")? else {
+    return Ok(None)
+  }
+  Ok(Some(hash.sha256_text(raw)?))
+}
+
+pub fn unavailable() -> michi.Error { michi.Internal("session unavailable") }
+pub fn denied() -> michi.Error { michi.Unauthorized("Unauthorized") }
+
+/// Authenticate, then hand the previous key, the new key, the record and the
+/// current time to `save`. The cookie is issued only after `save` succeeds.
+pub async fn issue(req: http.Request, provider: dyn Provider + Send + Sync, grants: fn(Identity) -> Array[Permission], lifetime: Int, save: async fn(Option[String], String, Session, Int) -> Result[Unit, String] effects { Async | e }) -> Result[http.Response, michi.Error] effects { Async, Clock, Network, Random | e } {
+  let previous = key_of(req).ok().ok_or(denied())?
+  let identity = (await provider.authenticate(req)).ok().ok_or(denied())?
+  if identity.issuer.trim().is_empty() || identity.subject.trim().is_empty() {
+    return Err(denied())
+  }
+  let now = (await timestamp()).ok().ok_or(unavailable())?
+  let raw = (await random_id()).ok().ok_or(unavailable())?
+  let key = hash.sha256_text(raw).ok().ok_or(unavailable())?
+  let user = User { identity, permissions: grants(identity) }
+  (await save(previous, key, Session { user, expires_at: now + lifetime }, now)).ok().ok_or(unavailable())?
+  http.empty(204).with_header("cache-control", "no-store").set_cookie("__Host-sekisho", raw, lifetime).ok().ok_or(unavailable())
+}
+
+pub fn callback_redirect(destination: String) -> Result[http.Response, michi.Error] {
+  http.redirect(303, destination).ok().ok_or(unavailable())
+}
+
+/// Move the session cookie to the redirect and drop the login flow cookie.
+pub fn finish_callback(redirect: http.Response, login: http.Response) -> Result[http.Response, michi.Error] {
+  let session_cookie = login.header("set-cookie").ok_or(unavailable())?
+  redirect.with_header("cache-control", "no-store").with_header("referrer-policy", "no-referrer").with_header("set-cookie", session_cookie).set_cookie("__Host-sekisho-flow", "", 0).ok().ok_or(unavailable())
+}
+
+pub fn logged_out() -> Result[http.Response, michi.Error] {
+  http.empty(204).with_header("cache-control", "no-store").set_cookie("__Host-sekisho", "", 0).ok().ok_or(unavailable())
+}

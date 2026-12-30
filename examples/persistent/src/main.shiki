@@ -1,0 +1,134 @@
+// Each command runs in its own process, so a session found by `check` must
+// have come from the database.
+import std.http
+import std.serde
+import michi
+import michi.table
+import sekisho
+
+fn grants(id: sekisho.Identity) -> Array[sekisho.Permission] {
+  match id.subject {
+    "admin" => [sekisho.Permission { name: "booking.read" }, sekisho.Permission { name: "booking.approve" }],
+    _ => [sekisho.Permission { name: "booking.read" }],
+  }
+}
+
+fn identity(name: String) -> sekisho.Identity { sekisho.Identity { issuer: "test.example", subject: name } }
+
+/// The path decides the permission. A route without one cannot be registered.
+fn routes() -> table.Table[String] {
+  table.routes[String]()
+    .on("GET", "/bookings", "booking.read")
+    .on("POST", "/approve", "booking.approve")
+    .on("POST", "/logout", "")
+}
+
+async fn answer(sessions: sekisho.DbSessions, permission: String, ctx: michi.Context) -> Result[http.Response, michi.Error] effects { Async, Clock, Database } {
+  if permission.is_empty() {
+    return await sessions.logout(ctx.req)
+  }
+  let user = await sessions.require(ctx.req, permission)?
+  assert user.identity.issuer == "test.example"
+  Ok(http.empty(200))
+}
+
+async fn status(sessions: sekisho.DbSessions, req: http.Request) -> Result[Int, String] effects { Async, Clock, Network, Console, Database } {
+  let app = michi.app(routes()).use_mw(michi.secure_headers()).use_mw(michi.csrf("https://booking.example")?)
+  app.check()?
+  let handle = async fn(permission: String, ctx: michi.Context) -> Result[http.Response, michi.Error] effects { Async, Clock, Database } {
+    await answer(sessions, permission, ctx)
+  }
+  Ok((await michi.dispatch(app, req, None, handle)).status)
+}
+
+fn policy(postgres: Bool) -> String {
+  let statements = if postgres { sekisho.postgres_statements() } else { sekisho.sqlite_statements() }
+  let mut entries: Array[(String, serde.Value)] = []
+  for (name, sql) in statements { entries = entries.push((name, serde.Text(sql))) }
+  let target = if postgres {
+    [
+      ("driver", serde.Text("postgres")),
+      ("address", serde.Text("127.0.0.1:5432")),
+      ("user", serde.Text("sekisho")),
+      ("database", serde.Text("sekisho")),
+      ("password_env", serde.Text("SEKISHO_PG_PASSWORD")),
+    ]
+  } else {
+    [("driver", serde.Text("sqlite")), ("path", serde.Text("app.sqlite3")), ("read_only", serde.Bool(false))]
+  }
+  let grant = serde.Object(target.push(("statements", serde.Object(entries))))
+  serde.stringify_json(serde.Object([("random", serde.Bool(true)), ("databases", serde.Object([("app", grant)]))]))
+}
+
+async fn sign_in(sessions: sekisho.DbSessions, req: http.Request, name: String) -> Result[String, String] effects { Async, Clock, Random, Network, Database } {
+  let provider = sekisho.TestProvider { identity: Some(identity(name)) }
+  match await sessions.login(req, provider, grants) {
+    Ok(res) => Ok(res.header("set-cookie").ok_or("missing cookie")?.split(";")[0]),
+    Err(_) => Err("login failed"),
+  }
+}
+
+fn post(path: String, cookie: String) -> http.Request {
+  http.post(path).with_header("origin", "https://booking.example").with_header("cookie", cookie)
+}
+
+/// Statuses of the read and approve operations for one cookie.
+async fn access(sessions: sekisho.DbSessions, cookie: String) -> Result[(Int, Int), String] effects { Async, Clock, Network, Console, Database } {
+  let read = await status(sessions, http.get("/bookings").with_header("cookie", cookie))?
+  Ok((read, await status(sessions, post("/approve", cookie))?))
+}
+
+async fn verify(sessions: sekisho.DbSessions, member: String, admin: String) -> Result[Unit, String] effects { Async, Clock, Random, Network, Console, Database } {
+  assert await status(sessions, http.get("/bookings"))? == 401
+  assert await access(sessions, member)? == (200, 403)
+  assert await access(sessions, admin)? == (200, 200)
+  println("restart: member 200/403, admin 200/200")
+
+  let rotated = await sign_in(sessions, http.get("/callback").with_header("cookie", member), "admin")?
+  assert await access(sessions, member)? == (401, 401)
+  assert await access(sessions, rotated)? == (200, 200)
+  assert await status(sessions, http.post("/logout").with_header("origin", "https://other.example").with_header("cookie", rotated))? == 403
+  assert await status(sessions, post("/logout", rotated))? == 204
+  assert await access(sessions, rotated)? == (401, 401)
+  assert await access(sessions, admin)? == (200, 200)
+  println("rotated 401, csrf 403, logout 401")
+
+  let second = await sign_in(sessions, http.get("/callback"), "admin")?
+  assert (await sessions.revoke_user(identity("admin"))).unwrap() == 2
+  assert await access(sessions, admin)? == (401, 401)
+  assert await access(sessions, second)? == (401, 401)
+  println("revoke user 401")
+
+  let short = sekisho.db_sessions("app", 1)?
+  let expired = await sign_in(short, http.get("/callback"), "admin")?
+  let _ = await Task.sleep(2100)
+  assert await access(sessions, expired)? == (401, 401)
+  println("expired 401")
+  Ok(())
+}
+
+async fn main() -> Result[Unit, String] effects { Async, Clock, Random, Network, Console, Database } {
+  let args = await Cli.args()?
+  let sessions = sekisho.db_sessions("app", 3600)?
+  match args.get(0).unwrap_or("") {
+    "setup" => {
+      println(policy(args.get(1) == Some("postgres")))
+      println(sekisho.session_schema())
+    },
+    // The caller keeps the cookies. Never log them in a real application.
+    "login" => {
+      println(await sign_in(sessions, http.get("/callback"), "member")?)
+      println(await sign_in(sessions, http.get("/callback"), "admin")?)
+    },
+    "verify" => await verify(sessions, args.get(1).ok_or("expected a cookie")?, args.get(2).ok_or("expected a cookie")?)?,
+    // The database refuses new rows, so the previous session must survive.
+    "refused" => {
+      let member = args.get(1).ok_or("expected a cookie")?
+      assert (await sign_in(sessions, http.get("/callback").with_header("cookie", member), "admin")).is_err()
+      assert await access(sessions, member)? == (200, 403)
+      println("failed login keeps the previous session")
+    },
+    _ => return Err("expected setup, login, verify or refused"),
+  }
+  Ok(())
+}

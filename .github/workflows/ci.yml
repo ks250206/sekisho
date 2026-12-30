@@ -9,6 +9,20 @@ jobs:
   check:
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: sekisho
+          POSTGRES_DB: sekisho
+          POSTGRES_PASSWORD: disposable-ci-database
+        ports:
+          - 127.0.0.1:5432:5432
+        options: >-
+          --health-cmd "pg_isready -U sekisho"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
     steps:
       - uses: actions/checkout@v6
         with:
@@ -22,3 +36,13 @@ jobs:
           unzip -q "$RUNNER_TEMP/$name.zip" -d "$RUNNER_TEMP"
           echo "$RUNNER_TEMP/$name" >> "$GITHUB_PATH"
       - run: scripts/check.sh
+      - name: Ensure SQLite CLI is available
+        run: |
+          if ! command -v sqlite3 >/dev/null; then
+            sudo apt-get update
+            sudo apt-get install -y sqlite3
+          fi
+      - run: scripts/check-sessions.sh sqlite
+      - run: scripts/check-sessions.sh postgres
+        env:
+          SEKISHO_PG_PASSWORD: disposable-ci-database

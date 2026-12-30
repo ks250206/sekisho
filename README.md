@@ -95,12 +95,44 @@ let provider = await sekisho.oidc_remote(config, source)?
 
 - Cookie は `__Host-sekisho`、`Path=/`、`Secure`、`HttpOnly`、`SameSite=Lax` を使用します。ログインごとに OS の乱数 32 バイトから新しい ID を発行し、以前のセッションを失効させます。
 - ストアのキーには ID の SHA-256 ダイジェストを渡します。`sessions.revoke(req)` は対象リクエストのセッションを失効させ、`POST /logout` は Cookie も削除します。期限はサーバー側でも検証します。
-- `MemoryStore` は単一プロセス用です。再起動でセッションが消えます。複数台で運用する場合は `SessionStore` を共有ストアで実装し、ログイン開始とコールバックは同じプロセスに振り分けてください。
+- `MemoryStore` は単一プロセス用です。再起動でセッションが消えます。再起動後も残す場合や複数台で運用する場合は、次の `DbSessions` を使います。
 - Cookie、認証ヘッダー、コールバックのクエリ、トークン応答をログに出さないよう、アプリとリバースプロキシの両方を設定してください。
+
+## セッションをデータベースに保存する
+
+`DbSessions` は、ポリシーで許可した SQLite または PostgreSQL にセッションを保存します。再起動してもログイン状態が残り、複数のプロセスで共有できます。Cookie、有効期限、ログインのたびに ID を替える動作はメモリ版と同じです。
+
+1. `sekisho.session_schema()` の DDL をマイグレーションに加えます。SQLite と PostgreSQL の両方で使えます。
+2. ポリシーの `statements` に `sekisho.sqlite_statements()` または `sekisho.postgres_statements()` を加えます。[shazo](https://github.com/ks250206/shazo) を使う場合は、`policy_json` に渡す `statements` に連結できます。
+3. ハンドラーの先頭で `require` を呼び、操作に必要な権限を確認します。
+
+```shiki
+let sessions = sekisho.db_sessions("app", 3600)?
+let app = michi.app(routes()).use_mw(michi.secure_headers()).use_mw(michi.csrf("https://booking.example")?)
+
+async fn handle(sessions: sekisho.DbSessions, permission: String, ctx: michi.Context) -> Result[http.Response, michi.Error] effects { Async, Clock, Database } {
+  let user = (await sessions.require(ctx.req, permission))?
+  // ...
+}
+```
+
+michi のミドルウェアは `Database` 効果を持てないので、`sessions.router` の代わりに `michi.dispatch` と組み合わせます。**CSRF の検査と `require` の呼び出しは自動では入りません。** [永続化の例](examples/persistent/src/main.shiki) のように、経路ごとの値を権限名にしておくと確認漏れを防げます。
+
+| 関数 | 動作 |
+| --- | --- |
+| `login`、`oidc_callback` | メモリ版と同じ。新しいセッションの保存と以前のセッションの失効を 1 つのトランザクションで行い、その後に期限切れの行を削除 |
+| `user` | ログイン中の利用者。有効なセッションがなければ `None` |
+| `require` | 未ログインは 401、権限がなければ 403 |
+| `logout`、`revoke` | リクエストのセッションを失効。`logout` は Cookie も削除 |
+| `revoke_user` | その利用者の全セッションを失効。権限を変更したときに使う |
+
+OIDC の認証中の状態は引き続きプロセス内に保存します。複数台で運用する場合、ログイン開始とコールバックは同じプロセスに振り分けてください。再起動時に認証の途中だった利用者は、ログインをやり直す必要があります。
 
 ## 検証
 
 `scripts/check.sh` は CI と共通です。ライブラリとサンプルの `shiki fmt --check`、`shiki check`、`shiki lint`、ライブラリの `shiki test` を実行し、サンプルの標準出力・標準エラーを [許可した出力](examples/booking/expected.txt) と照合します。
+
+`scripts/check-sessions.sh sqlite` と `scripts/check-sessions.sh postgres` は、別プロセスで発行したセッションの引き継ぎ、失効、期限切れ、ログイン失敗時の取り消しを確認します。SQLite では `sqlite3` CLI、PostgreSQL では `psql` と空のデータベースが必要です。
 
 ## ライセンス
 
