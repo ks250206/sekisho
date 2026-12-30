@@ -1,29 +1,12 @@
 import michi
 import std.http
 pub import provider.{Identity, Provider}
-import provider.{timestamp, random_id, cookie}
+import provider.{timestamp}
+pub import session.{Permission, User, Session, permits}
+import session.{key_of, issue, callback_redirect, finish_callback, logged_out, unavailable, denied}
+pub import database.{DbSessions, db_sessions, session_schema, sqlite_statements, postgres_statements}
 pub import oidc.{Oidc, OidcConfig, oidc, oidc_with, oidc_remote, oidc_remote_with, Exchange}
 pub import keys.{KeySource, KeyTransport, KeyCache, key_cache}
-import std.hash
-
-pub struct Permission { pub name: String }
-
-pub struct User {
-  pub identity: Identity,
-  pub permissions: Array[Permission],
-}
-
-pub fn permits(user: User, action: Permission) -> Bool {
-  if action.name.trim().is_empty() {
-    return false
-  }
-  for grant in user.permissions {
-    if grant.name == action.name {
-      return true
-    }
-  }
-  false
-}
 
 /// For offline tests only. No request data participates in identity selection.
 pub struct TestProvider { pub identity: Option[Identity] }
@@ -32,11 +15,6 @@ impl Provider for TestProvider {
   async fn authenticate(self: Self, _req: http.Request) -> Result[Identity, String] effects { Async } {
     self.identity.ok_or("unauthenticated")
   }
-}
-
-pub struct Session {
-  pub user: User,
-  pub expires_at: Int,
 }
 
 /// Keys are SHA-256 digests of opaque cookies. Times are Unix seconds.
@@ -93,13 +71,6 @@ pub fn current(ctx: michi.Context) -> Result[Option[User], michi.Error] {
   michi.get_local(ctx.locals, user_key())
 }
 
-fn key_of(req: http.Request) -> Result[Option[String], String] {
-  let Some(raw) = cookie(req, "__Host-sekisho")? else {
-    return Ok(None)
-  }
-  Ok(Some(hash.sha256_text(raw)?))
-}
-
 pub struct Sessions {
   store: dyn SessionStore + Send + Sync,
   lifetime: Int,
@@ -112,34 +83,21 @@ pub fn sessions(store: dyn SessionStore + Send + Sync, lifetime: Int) -> Result[
   Ok(Sessions { store, lifetime })
 }
 
-fn unavailable() -> michi.Error { michi.Internal("session unavailable") }
-fn denied() -> michi.Error { michi.Unauthorized("Unauthorized") }
-
 impl Sessions {
   /// Authenticate before issuing a fresh cookie. Resolve grants in application code.
   pub async fn login(self: Self, req: http.Request, provider: dyn Provider + Send + Sync, grants: fn(Identity) -> Array[Permission]) -> Result[http.Response, michi.Error] effects { Async, Clock, Network, Random } {
-    let previous = key_of(req).ok().ok_or(denied())?
-    let identity = (await provider.authenticate(req)).ok().ok_or(denied())?
-    if identity.issuer.trim().is_empty() || identity.subject.trim().is_empty() {
-      return Err(denied())
-    }
-    let now = (await timestamp()).ok().ok_or(unavailable())?
-    let raw = (await random_id()).ok().ok_or(unavailable())?
-    let key = hash.sha256_text(raw).ok().ok_or(unavailable())?
-    let user = User { identity, permissions: grants(identity) }
-    let record = Session { user, expires_at: now + self.lifetime }
     let store = self.store
-    if let Some(old) = previous { (await store.revoke(old)).ok().ok_or(unavailable())? }
-    (await store.put(key, record, now)).ok().ok_or(unavailable())?
-    http.empty(204).with_header("cache-control", "no-store").set_cookie("__Host-sekisho", raw, self.lifetime).ok().ok_or(unavailable())
+    let save = async fn(previous: Option[String], key: String, record: Session, now: Int) -> Result[Unit, String] effects { Async, Network } {
+      if let Some(old) = previous { await store.revoke(old)? }
+      await store.put(key, record, now)
+    }
+    await issue(req, provider, grants, self.lifetime, save)
   }
 
   /// Use a local redirect so the callback URL does not remain in the browser.
   pub async fn oidc_callback(self: Self, req: http.Request, provider: Oidc, grants: fn(Identity) -> Array[Permission], destination: String) -> Result[http.Response, michi.Error] effects { Async, Clock, Network, Random } {
-    let redirect = http.redirect(303, destination).ok().ok_or(unavailable())?
-    let response = await self.login(req, provider, grants)?
-    let session_cookie = response.header("set-cookie").ok_or(unavailable())?
-    redirect.with_header("cache-control", "no-store").with_header("referrer-policy", "no-referrer").with_header("set-cookie", session_cookie).set_cookie("__Host-sekisho-flow", "", 0).ok().ok_or(unavailable())
+    let redirect = callback_redirect(destination)?
+    finish_callback(redirect, await self.login(req, provider, grants)?)
   }
 
   pub async fn revoke(self: Self, req: http.Request) -> Result[Unit, michi.Error] effects { Async, Network } {
@@ -180,7 +138,7 @@ struct Logout { sessions: Sessions }
 impl michi.Handler for Logout {
   async fn handle(self: Self, ctx: michi.Context) -> Result[http.Response, michi.Error] effects { Async, Network } {
     await self.sessions.revoke(ctx.req)?
-    http.empty(204).with_header("cache-control", "no-store").set_cookie("__Host-sekisho", "", 0).ok().ok_or(unavailable())
+    logged_out()
   }
 }
 

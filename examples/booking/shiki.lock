@@ -36,11 +36,12 @@
       "name": "sekisho",
       "version": "0.1.0",
       "source": "path",
-      "sha256": "a68cde90b1ae8dac48c90ea5c17730dac3255f5ff9d348cb82e4be10bf2ebccc",
+      "sha256": "bf6bc352aa6cd9cbf7c3c7c4592ab37e56f08bc35d3380b8c51d95e7f9b2716d",
       "license": "MIT",
       "effects": [
         "Async",
         "Clock",
+        "Database",
         "Network",
         "Random"
       ],

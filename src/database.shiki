@@ -1,0 +1,127 @@
+// Sessions that survive a restart. Middleware in michi cannot carry the Database
+// effect, so handlers call these methods instead of registering a store.
+import std.db
+import std.http
+import michi
+import oidc.{Oidc}
+import provider.{Identity, Provider, timestamp}
+import session.{Permission, User, Session, permits, key_of, issue, callback_redirect, finish_callback, logged_out, unavailable, denied}
+
+/// DDL accepted by both SQLite and PostgreSQL. Apply it with your migration tool.
+pub fn session_schema() -> String {
+  "CREATE TABLE sekisho_sessions(digest TEXT NOT NULL PRIMARY KEY, issuer TEXT NOT NULL, subject TEXT NOT NULL, permissions TEXT NOT NULL, expires_at BIGINT NOT NULL);\n" +
+    "CREATE INDEX sekisho_sessions_expiry ON sekisho_sessions(expires_at);\n" +
+    "CREATE INDEX sekisho_sessions_user ON sekisho_sessions(issuer, subject);"
+}
+
+fn statements(mark: String) -> Array[(String, String)] {
+  let p = fn(index: Int) { mark + index.to_string() }
+  [
+    ("sekisho_put", "INSERT INTO sekisho_sessions(digest, issuer, subject, permissions, expires_at) VALUES (" + p(1) + ", " + p(2) + ", " + p(3) + ", " + p(4) + ", " + p(5) + ")"),
+    ("sekisho_find", "SELECT issuer, subject, permissions FROM sekisho_sessions WHERE digest = " + p(1) + " AND expires_at > " + p(2)),
+    ("sekisho_revoke", "DELETE FROM sekisho_sessions WHERE digest = " + p(1)),
+    ("sekisho_revoke_user", "DELETE FROM sekisho_sessions WHERE issuer = " + p(1) + " AND subject = " + p(2)),
+    ("sekisho_purge", "DELETE FROM sekisho_sessions WHERE expires_at <= " + p(1)),
+  ]
+}
+
+/// Named statements to add to the `statements` of the database policy.
+pub fn sqlite_statements() -> Array[(String, String)] { statements("?") }
+pub fn postgres_statements() -> Array[(String, String)] { statements("$") }
+
+struct Row {
+  issuer: String,
+  subject: String,
+  permissions: String,
+}
+
+fn user_of(row: Row) -> Result[User, String] {
+  let mut permissions: Array[Permission] = []
+  for name in Json.decode[Array[String]](row.permissions)? { permissions = permissions.push(Permission { name }) }
+  Ok(User { identity: Identity { issuer: row.issuer, subject: row.subject }, permissions })
+}
+
+async fn save(database: String, previous: Option[String], key: String, record: Session) -> Result[Unit, String] effects { Async, Database } {
+  let mut names: Array[String] = []
+  for grant in record.user.permissions { names = names.push(grant.name) }
+  let id = record.user.identity
+  // Dropping the handle on an early return rolls the transaction back.
+  let tx = await Db.begin(database)?
+  if let Some(old) = previous {
+    let _ = await Db.execute_in(tx, "sekisho_revoke", old)?
+  }
+  let _ = await Db.execute_in(tx, "sekisho_put", (key, id.issuer, id.subject, Json.encode(names)?, record.expires_at))?
+  await Db.commit(tx)
+}
+
+/// `database` names a grant in the host policy that holds the session table.
+pub struct DbSessions {
+  database: String,
+  lifetime: Int,
+}
+
+pub fn db_sessions(database: String, lifetime: Int) -> Result[DbSessions, String] {
+  if lifetime < 1 || lifetime > 31536000 {
+    return Err("invalid session lifetime")
+  }
+  Ok(DbSessions { database, lifetime })
+}
+
+impl DbSessions {
+  /// Same contract as `Sessions.login`. Expired rows are removed afterwards.
+  pub async fn login(self: Self, req: http.Request, provider: dyn Provider + Send + Sync, grants: fn(Identity) -> Array[Permission]) -> Result[http.Response, michi.Error] effects { Async, Clock, Network, Random, Database } {
+    let database = self.database
+    let store = async fn(previous: Option[String], key: String, record: Session, now: Int) -> Result[Unit, String] effects { Async, Database } {
+      await save(database, previous, key, record)?
+      // The session is already stored, so a failed cleanup must not fail the login.
+      let _ = await Db.execute(database, "sekisho_purge", now)
+      Ok(())
+    }
+    await issue(req, provider, grants, self.lifetime, store)
+  }
+
+  pub async fn oidc_callback(self: Self, req: http.Request, provider: Oidc, grants: fn(Identity) -> Array[Permission], destination: String) -> Result[http.Response, michi.Error] effects { Async, Clock, Network, Random, Database } {
+    let redirect = callback_redirect(destination)?
+    finish_callback(redirect, await self.login(req, provider, grants)?)
+  }
+
+  /// The signed-in user, or None without a live session.
+  pub async fn user(self: Self, req: http.Request) -> Result[Option[User], michi.Error] effects { Async, Clock, Database } {
+    let Some(key) = key_of(req).ok().ok_or(denied())? else {
+      return Ok(None)
+    }
+    let now = (await timestamp()).ok().ok_or(unavailable())?
+    let found: Result[Array[Row], String] = await Db.query(self.database, "sekisho_find", (key, now))
+    let rows = db.check(found).ok().ok_or(unavailable())?
+    match db.optional(rows).ok().ok_or(unavailable())? {
+      Some(row) => Ok(Some(user_of(row).ok().ok_or(unavailable())?)),
+      None => Ok(None),
+    }
+  }
+
+  /// 401 without a session, 403 without the permission. Names match exactly.
+  pub async fn require(self: Self, req: http.Request, permission: String) -> Result[User, michi.Error] effects { Async, Clock, Database } {
+    let user = await self.user(req)?.ok_or(denied())?
+    if !permits(user, Permission { name: permission }) {
+      return Err(michi.Forbidden("Forbidden"))
+    }
+    Ok(user)
+  }
+
+  pub async fn revoke(self: Self, req: http.Request) -> Result[Unit, michi.Error] effects { Async, Database } {
+    if let Some(key) = key_of(req).ok().ok_or(denied())? {
+      let _ = (await Db.execute(self.database, "sekisho_revoke", key)).ok().ok_or(unavailable())?
+    }
+    Ok(())
+  }
+
+  /// Sign the user out everywhere, for example after changing their permissions.
+  pub async fn revoke_user(self: Self, identity: Identity) -> Result[Int, michi.Error] effects { Async, Database } {
+    (await Db.execute(self.database, "sekisho_revoke_user", (identity.issuer, identity.subject))).ok().ok_or(unavailable())
+  }
+
+  pub async fn logout(self: Self, req: http.Request) -> Result[http.Response, michi.Error] effects { Async, Database } {
+    await self.revoke(req)?
+    logged_out()
+  }
+}

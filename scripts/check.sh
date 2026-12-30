@@ -2,7 +2,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 shiki --version
-for pkg in . examples/booking; do
+for pkg in . examples/booking examples/persistent; do
   shiki fmt --check "$pkg"
   shiki check "$pkg" --locked
   shiki lint "$pkg"
