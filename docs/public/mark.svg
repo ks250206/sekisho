@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 36 36" width="36" height="36">
+  <!-- Upper lintel (kasagi) of a Sekisho checkpoint gate -->
+  <rect x="2" y="5" width="32" height="4.5" rx="1.5" fill="#9e2a2b"/>
+  <!-- Secondary tie beam (nuki) -->
+  <rect x="5" y="12.5" width="26" height="3" rx="1" fill="#c94a4b"/>
+  <!-- Left & right gate pillars -->
+  <rect x="7" y="9" width="4.5" height="22" rx="1.2" fill="#9e2a2b"/>
+  <rect x="24.5" y="9" width="4.5" height="22" rx="1.2" fill="#9e2a2b"/>
+  <!-- Checkpoint barrier / seal in the center passage -->
+  <rect x="13.5" y="19" width="9" height="9" rx="2" fill="#ee9495"/>
+  <path d="M18 21.3a2.2 2.2 0 0 1 1.1 4.1v1.3h-2.2v-1.3a2.2 2.2 0 0 1 1.1-4.1Z" fill="#9e2a2b"/>
+  <!-- Base foundation line -->
+  <rect x="4" y="30" width="28" height="2" rx="1" fill="#c94a4b"/>
+</svg>

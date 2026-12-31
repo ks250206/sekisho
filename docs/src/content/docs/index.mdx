@@ -1,0 +1,82 @@
+---
+title: Sekisho 公式ガイド
+description: michi で OIDC ログイン・Cookie セッション・操作権限判定を組み合わせる Shiki 用認証・認可ライブラリ Sekisho（関所）の公式ガイド
+template: splash
+hero:
+  title: 'Sekisho <span>関所</span>'
+  tagline: Shiki の michi アプリで、OIDC ログイン、Cookie セッション、操作ごとの権限チェックを組み合わせる認証・認可ライブラリです。メモリ保存とデータベース永続化のどちらにも対応します。
+  image:
+    html: '<img src="./hero.svg" width="560" height="340" alt="Sekisho の認証・認可フロー" />'
+  actions:
+    - text: はじめる
+      link: ./guide/start/
+      icon: right-arrow
+    - text: API リファレンス
+      link: ./reference/api/
+      variant: secondary
+---
+
+import { CardGrid, LinkCard } from '@astrojs/starlight/components'
+
+## ひと目でわかる Sekisho
+
+起動時にセッションストアを作成し、保護対象のルートごとに必要な権限名を宣言します。`sessions.router` はセキュリティヘッダー、CSRF 検証、セッション復元、`POST /logout` をまとめて組み込みます。
+
+```shiki
+import michi
+import sekisho
+import std.http
+
+struct Booking {}
+
+impl michi.SyncHandler for Booking {
+  fn respond(self: Self, ctx: michi.Context) -> Result[http.Response, michi.Error] {
+    let user = sekisho.current(ctx)?.ok_or(michi.Unauthorized("Unauthorized"))?
+    Ok(http.text(200, "hello, " + user.identity.subject))
+  }
+}
+
+async fn build_app() -> Result[michi.Router, String] effects { Async } {
+  let store = await sekisho.memory_store(1024)?
+  let sessions = sekisho.sessions(store, 3600)?
+  Ok(
+    sessions.router("https://booking.example")?
+      .on_sync("GET", "/bookings", "booking.read", Booking {})
+      .on_sync("POST", "/bookings", "booking.create", Booking {})
+      .on_sync("POST", "/approve", "booking.approve", Booking {})
+      .build()
+  )
+}
+```
+
+## 目的から探す
+
+<CardGrid>
+  <LinkCard
+    title="導入と最初の認証ルート"
+    description="shiki.toml の依存設定、michi のリビジョン整合、予約 API サンプルの実行と最小構成を確認します。"
+    href="./guide/start/"
+  />
+  <LinkCard
+    title="OIDC ログインと JWKS 更新"
+    description="PKCE（S256）を使った Authorization Code フロー、ID トークン検証、HTTPS からの署名鍵更新を設定します。"
+    href="./guide/oidc/"
+  />
+  <LinkCard
+    title="Cookie セッションと DB 永続化"
+    description="__Host-sekisho Cookie の仕様、MemoryStore の運用、SQLite / PostgreSQL を使う DbSessions を学びます。"
+    href="./guide/sessions/"
+  />
+  <LinkCard
+    title="操作権限判定・ガード・テスト"
+    description="Identity から Permission への変換、ProtectedRouter や require による保護、TestProvider を使ったテスト方法を解説します。"
+    href="./guide/authorization/"
+  />
+</CardGrid>
+
+## 関連するガイド
+
+- [michi](https://ks250206.github.io/michi/) — Sekisho の土台となる Shiki 製 HTTP ルーター・ミドルウェアライブラリです。
+- [shazo](https://ks250206.github.io/shazo/) — データベースのマイグレーションとポリシー生成を扱います。`DbSessions` の SQL ステートメント定義と組み合わせて使えます。
+- [Shiki](https://ks250206.github.io/shiki-lang/) — Shiki 言語の文法、エフェクトシステム、CLI とポリシーの公式ガイドです。
+- [keiko](https://ks250206.github.io/keiko/) — Shiki 向けのテスト・検証エコシステムのガイドです。

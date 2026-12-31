@@ -1,0 +1,120 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 560 340" width="560" height="340" role="img" aria-label="Request から Sekisho Gate を経て Protected Michi Route へ至る認証・認可フロー">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#fffafa"/>
+      <stop offset="100%" stop-color="#f9eded"/>
+    </linearGradient>
+    <linearGradient id="gateHeader" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#9e2a2b"/>
+      <stop offset="100%" stop-color="#c94a4b"/>
+    </linearGradient>
+    <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M1 1.5 L8.5 5 L1 8.5 Z" fill="#9e2a2b"/>
+    </marker>
+    <marker id="arrowMuted" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M1 1.5 L8.5 5 L1 8.5 Z" fill="#c94a4b"/>
+    </marker>
+  </defs>
+
+  <!-- Canvas -->
+  <rect x="0.5" y="0.5" width="559" height="339" rx="16" fill="url(#bg)" stroke="#e7d4d4"/>
+
+  <!-- Subtle background grid accents -->
+  <g stroke="#f0dede" stroke-width="1">
+    <line x1="20" y1="56" x2="540" y2="56"/>
+    <line x1="20" y1="296" x2="540" y2="296"/>
+  </g>
+  <text x="24" y="36" fill="#7c3d3e" font-family="Inter, 'Hiragino Sans', 'Noto Sans JP', sans-serif" font-size="11.5" font-weight="700" letter-spacing="0.06em">AUTHENTICATION &amp; AUTHORIZATION FLOW</text>
+  <text x="536" y="36" text-anchor="end" fill="#9e2a2b" font-family="Inter, 'Hiragino Sans', 'Noto Sans JP', sans-serif" font-size="11.5" font-weight="700">Sekisho 関所</text>
+
+  <!-- Left Node: Request -->
+  <g transform="translate(20, 128)">
+    <rect width="106" height="92" rx="10" fill="#ffffff" stroke="#dcbaba" stroke-width="1.5"/>
+    <rect width="106" height="24" rx="10" fill="#f7e3e3"/>
+    <rect y="14" width="106" height="10" fill="#f7e3e3"/>
+    <text x="53" y="16" text-anchor="middle" fill="#7d2021" font-family="Inter, 'Hiragino Sans', 'Noto Sans JP', sans-serif" font-size="11" font-weight="700">HTTP Request</text>
+    <text x="53" y="47" text-anchor="middle" fill="#2d1e1e" font-family="Inter, 'Hiragino Sans', 'Noto Sans JP', sans-serif" font-size="11.5" font-weight="600">Browser / Client</text>
+    <text x="53" y="65" text-anchor="middle" fill="#785e5e" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="9.5">__Host-sekisho</text>
+    <text x="53" y="80" text-anchor="middle" fill="#785e5e" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="9.5">Origin / CSRF</text>
+  </g>
+
+  <!-- Arrow: Request -> Sekisho Gate -->
+  <line x1="128" y1="174" x2="156" y2="174" stroke="#9e2a2b" stroke-width="2" marker-end="url(#arrow)"/>
+
+  <!-- Center Box: Sekisho Gate -->
+  <g transform="translate(162, 72)">
+    <!-- Outer frame -->
+    <rect width="234" height="206" rx="12" fill="#ffffff" stroke="#9e2a2b" stroke-width="2"/>
+    <!-- Gate header bar -->
+    <rect width="234" height="34" rx="10" fill="url(#gateHeader)"/>
+    <rect y="22" width="234" height="12" fill="url(#gateHeader)"/>
+    <!-- Small geometric gate emblem in header -->
+    <g transform="translate(14, 9)">
+      <rect x="0" y="0" width="16" height="2.4" rx="0.8" fill="#ffffff"/>
+      <rect x="2.4" y="2.4" width="2.4" height="12.6" rx="0.6" fill="#ffffff"/>
+      <rect x="11.2" y="2.4" width="2.4" height="12.6" rx="0.6" fill="#ffffff"/>
+      <rect x="1.2" y="5" width="13.6" height="1.8" rx="0.5" fill="#ee9495"/>
+    </g>
+    <text x="38" y="22" fill="#ffffff" font-family="Inter, 'Hiragino Sans', 'Noto Sans JP', sans-serif" font-size="13" font-weight="700">Sekisho Gate（関所）</text>
+
+    <!-- Step 1: OIDC Login -->
+    <g transform="translate(14, 46)">
+      <rect width="206" height="32" rx="7" fill="#fdf3f3" stroke="#e8c8c8"/>
+      <circle cx="15" cy="16" r="5" fill="#9e2a2b"/>
+      <text x="28" y="14" fill="#2d1e1e" font-family="Inter, 'Hiragino Sans', 'Noto Sans JP', sans-serif" font-size="11" font-weight="700">OIDC Login &amp; JWKS</text>
+      <text x="28" y="26" fill="#735858" font-family="Inter, 'Hiragino Sans', 'Noto Sans JP', sans-serif" font-size="9.5">PKCE (S256) / ID トークン・鍵検証</text>
+    </g>
+
+    <!-- Step 2: Cookie Session -->
+    <g transform="translate(14, 84)">
+      <rect width="206" height="32" rx="7" fill="#fdf3f3" stroke="#e8c8c8"/>
+      <circle cx="15" cy="16" r="5" fill="#c94a4b"/>
+      <text x="28" y="14" fill="#2d1e1e" font-family="Inter, 'Hiragino Sans', 'Noto Sans JP', sans-serif" font-size="11" font-weight="700">Cookie Session</text>
+      <text x="28" y="26" fill="#735858" font-family="Inter, 'Hiragino Sans', 'Noto Sans JP', sans-serif" font-size="9.5">SHA-256 照合・再発行・期限確認</text>
+    </g>
+
+    <!-- Step 3: Memory / DB Store -->
+    <g transform="translate(14, 122)">
+      <rect width="206" height="32" rx="7" fill="#fdf3f3" stroke="#e8c8c8"/>
+      <circle cx="15" cy="16" r="5" fill="#c94a4b"/>
+      <text x="28" y="14" fill="#2d1e1e" font-family="Inter, 'Hiragino Sans', 'Noto Sans JP', sans-serif" font-size="11" font-weight="700">Memory / DB Store</text>
+      <text x="28" y="26" fill="#735858" font-family="Inter, 'Hiragino Sans', 'Noto Sans JP', sans-serif" font-size="9.5">MemoryStore ・ SQLite / PostgreSQL</text>
+    </g>
+
+    <!-- Step 4: Permission Guard -->
+    <g transform="translate(14, 160)">
+      <rect width="206" height="32" rx="7" fill="#f9e6e6" stroke="#c94a4b"/>
+      <circle cx="15" cy="16" r="5" fill="#9e2a2b"/>
+      <text x="28" y="14" fill="#7d2021" font-family="Inter, 'Hiragino Sans', 'Noto Sans JP', sans-serif" font-size="11" font-weight="700">Permission Guard</text>
+      <text x="28" y="26" fill="#6f4142" font-family="Inter, 'Hiragino Sans', 'Noto Sans JP', sans-serif" font-size="9.5">操作権限の完全一致判定 (401 / 403)</text>
+    </g>
+  </g>
+
+  <!-- Arrow: Sekisho Gate -> Protected Michi Route -->
+  <line x1="398" y1="174" x2="426" y2="174" stroke="#9e2a2b" stroke-width="2" marker-end="url(#arrow)"/>
+
+  <!-- Right Node: Protected Michi Route -->
+  <g transform="translate(432, 118)">
+    <rect width="108" height="112" rx="10" fill="#ffffff" stroke="#9e2a2b" stroke-width="1.5"/>
+    <rect width="108" height="26" rx="10" fill="#9e2a2b"/>
+    <rect y="16" width="108" height="10" fill="#9e2a2b"/>
+    <text x="54" y="17" text-anchor="middle" fill="#ffffff" font-family="Inter, 'Hiragino Sans', 'Noto Sans JP', sans-serif" font-size="10.5" font-weight="700">Michi Route</text>
+    <text x="54" y="45" text-anchor="middle" fill="#2d1e1e" font-family="Inter, 'Hiragino Sans', 'Noto Sans JP', sans-serif" font-size="11" font-weight="700">保護ルート</text>
+    <rect x="10" y="55" width="88" height="20" rx="5" fill="#fdf3f3" stroke="#e8c8c8"/>
+    <text x="54" y="68" text-anchor="middle" fill="#7d2021" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="9.5">current(ctx)</text>
+    <rect x="10" y="81" width="88" height="20" rx="5" fill="#e8f5ec" stroke="#b9dec4"/>
+    <text x="54" y="94" text-anchor="middle" fill="#1f6a3c" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="9.5">200 OK</text>
+  </g>
+
+  <!-- Bottom status pills -->
+  <g transform="translate(20, 306)" font-family="Inter, 'Hiragino Sans', 'Noto Sans JP', sans-serif" font-size="10.5" font-weight="600">
+    <rect x="0" y="0" width="126" height="22" rx="11" fill="#ffffff" stroke="#e0c2c2"/>
+    <text x="63" y="15" text-anchor="middle" fill="#7d2021">未ログイン → 401</text>
+
+    <rect x="138" y="0" width="136" height="22" rx="11" fill="#ffffff" stroke="#e0c2c2"/>
+    <text x="206" y="15" text-anchor="middle" fill="#7d2021">権限不足 / CSRF → 403</text>
+
+    <rect x="286" y="0" width="234" height="22" rx="11" fill="#9e2a2b"/>
+    <text x="403" y="15" text-anchor="middle" fill="#ffffff">認可済みリクエストのみハンドラへ到達</text>
+  </g>
+</svg>
