@@ -4,7 +4,7 @@
 
 ## 予約 API を試す
 
-[Shiki CLI 0.14.1](https://github.com/ks250206/shiki-lang/releases/tag/v0.14.1) と Git を使用します。検証スクリプトには Bash と `cmp` が必要です。開発・実行とも Python は不要です。
+[Shiki CLI 0.15.2](https://github.com/ks250206/shiki-lang/releases/tag/v0.15.2) と Git を使用します。検証スクリプトには Bash と `cmp` が必要です。開発・実行とも Python は不要です。
 
 ```sh
 git clone https://github.com/ks250206/sekisho.git

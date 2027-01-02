@@ -101,7 +101,7 @@ async fn verify(sessions: sekisho.DbSessions, member: String, admin: String) -> 
 
   let short = sekisho.db_sessions("app", 1)?
   let expired = await sign_in(short, http.get("/callback"), "admin")?
-  let _ = await Task.sleep(2100)
+  assert (await Task.sleep(2100)).is_ok()
   assert await access(sessions, expired)? == (401, 401)
   println("expired 401")
   Ok(())

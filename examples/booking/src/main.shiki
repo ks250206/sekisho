@@ -79,7 +79,7 @@ async fn main() effects { Async, Clock, Random, Network, Console } {
   assert (await app.fetch(approve.with_header("cookie", rotated))).status == 200
   let short = sekisho.sessions(store, 1).unwrap()
   let temporary = await sign_in(short, "admin-private")
-  let _ = await Task.sleep(1100)
+  assert (await Task.sleep(1100)).is_ok()
   assert (await app.fetch(approve.with_header("cookie", temporary))).status == 401
   println("expired 401")
   await oidc_flow.check_flow(sessions)

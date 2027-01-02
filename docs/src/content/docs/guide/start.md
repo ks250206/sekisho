@@ -7,7 +7,7 @@ description: sekisho の導入手順、shiki.toml の依存設定と michi の�
 
 ## 動作環境
 
-- **Shiki CLI**: v0.14.1（Edition 2026）
+- **Shiki CLI**: v0.15.2（Edition 2026）
 - **Git**: 依存パッケージの取得に使用します
 - **検証スクリプト用**: Bash と `cmp`（`scripts/check.sh`）、DB 永続化テストでは `sqlite3` または `psql`
 
@@ -60,7 +60,7 @@ edition = "2026"
 
 [dependencies]
 sekisho = { path = "../sekisho" }
-michi = { git = "https://github.com/ks250206/michi.git", rev = "2603e85f831966fb02feae05d4752df64ad09255" }
+michi = { git = "https://github.com/ks250206/michi.git", rev = "3e149bba2aa55578ae33d97cef734dc9c9ba1537" }
 ```
 
 :::note[効果（Effects）とポリシー]
